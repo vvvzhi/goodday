@@ -1,0 +1,14 @@
+# 项目约定
+- 单用户日程应用；账号可同时在 1 台 Windows + 1 台 Android 上登录
+- 客户端 Flutter 3.x（Dart 3, strict）；后端 Cloudflare Worker（TS strict）
+- 契约唯一来源：/openapi.yaml。改字段必须先改 spec 再重新生成代码
+- 后端严禁使用 Node 原生模块；密码用 WebCrypto PBKDF2-SHA256
+- Worker 单请求 CPU ≤ 10ms：禁止在服务端展开 RRULE、禁止长循环
+- KV 只存 refreshToken 黑名单，禁止存业务数据、禁止做限流计数
+- 时间：DB 只存 UTC 毫秒 INTEGER + IANA 时区名 TEXT 两列
+- 展示时间必须经 TimeFormatter，禁止裸 DateTime.toString
+- 提醒只走本地通知，不引入 FCM/WNS/服务端推送
+- 重复日程只在内存展开，禁止把 RRULE 展开成数据库行
+- 每次改动后必须通过：flutter analyze、flutter test、wrangler types
+- 需求不明确先提问；不要批量重写已有文件；不要写 TODO 占位
+- 每次交付附：改动文件清单 + 本地验证命令

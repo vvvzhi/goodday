@@ -1,0 +1,16 @@
+# `lib/api/generated` 是 openapi_generator 产出的独立 Dart 包（goodday_api），
+# 有自己的 pubspec 与 build_runner；`tool/openapi_gen` 是生成器包。
+# 两者都不是本包的源码，必须从本包的 build_runner 输入集合里排除，
+# 否则 drift_dev 会去解析它们（`@CopyWith()` 无法解析、BuildStep 冲突）。
+targets:
+  $default:
+    sources:
+      include:
+        - lib/**
+        - test/**
+        # build_runner 还需要包级资产（pubspec 等），否则会报
+        # "The package `goodday` does not include some required sources"。
+        - $package$
+      exclude:
+        - lib/api/generated/**
+        - tool/**

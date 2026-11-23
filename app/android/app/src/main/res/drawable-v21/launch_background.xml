@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动页背景（API 23+）。splash_icon 是 PNG，不受自适应图标影响。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/goodday_splash_background" />
+
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@mipmap/splash_icon" />
+    </item>
+</layer-list>

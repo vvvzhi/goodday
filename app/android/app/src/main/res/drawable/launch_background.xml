@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动页背景（API 22 及以下走这份）。
+     用专门的 splash_icon.png：不能直接引 @mipmap/ic_launcher，
+     Android 8+ 它是自适应图标（XML），`<bitmap>` 无法解码。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/goodday_splash_background" />
+
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@mipmap/splash_icon" />
+    </item>
+</layer-list>

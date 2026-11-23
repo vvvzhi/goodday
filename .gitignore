@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+build/
+dist/
+.wrangler/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Local env / secrets
+.env
+.env.*
+.dev.vars
+
+# OS / temp
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log

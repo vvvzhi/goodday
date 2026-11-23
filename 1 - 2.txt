@@ -1,0 +1,28 @@
+确认设计。现在实现 backend/（Cloudflare Worker + Hono + D1 + KV）。
+
+【必须实现】
+1. wrangler.toml：D1 binding DB、KV binding KV、dev/prod 环境、CORS 白名单
+2. migrations/0001_init.sql：按上一轮确认的 schema，含全部索引
+3. 鉴权：
+   - 邮箱+密码，密码哈希用 WebCrypto PBKDF2-SHA256（Worker 无 Node crypto，
+     严禁使用 bcrypt/argon2 原生模块）
+   - accessToken 15 分钟（jose 签发，HS256），refreshToken 30 天
+   - refreshToken 只把 SHA-256 哈希存 D1；轮换时旧 token 进 KV 黑名单
+   - 同一账号允许 2 台设备登录，超出时踢掉最久未活跃的设备
+4. /v1/sync：
+   - pull：WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT 1000，
+     返回 nextCursor；无更多数据时 nextCursor 与传入相同
+   - push：Zod 校验 → 用 db.batch() 合并写入 → 逐条生成新 rev →
+     写 change_log → 返回 applied/conflicts
+   - 所有写操作必须幂等：client_op_id 唯一索引，重复提交直接返回已应用结果
+5. 错误处理：统一错误码，401 时客户端能区分「过期」和「无效」
+6. 所有 handler 禁止 any，出参用 Zod 校验后再序列化
+
+【硬性要求】
+- 任何 handler 内循环不得超过 50 次迭代（CPU 10ms 限制）
+- 写事件时同时写 change_log，两者必须在同一个 batch 内
+- 时间字段一律 UTC 毫秒整数（INTEGER）+ 独立 IANA 时区名字符串字段
+- 不写 TODO 占位
+
+交付：改动文件清单 + `wrangler dev` 启动步骤 +
+curl 脚本验证「注册 → 登录 → push 一条日程 → pull 验证 → 模拟冲突」。

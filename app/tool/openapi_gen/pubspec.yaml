@@ -1,0 +1,15 @@
+name: goodday_openapi_gen
+description: 用 openapi_generator 从 ../../openapi.yaml 生成 Dart 客户端（不手改产出）。
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  openapi_generator_annotations: ^7.0.0
+
+dev_dependencies:
+  # openapi_generator 7.0.0 依赖 analyzer <9，因此 build_runner 必须用 2.15.x。
+  build_runner: ^2.15.1
+  openapi_generator: ^7.0.0

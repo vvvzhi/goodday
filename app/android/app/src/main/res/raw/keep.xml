@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Release 构建会做资源收缩（R8 / shrunk_resources）。本项目的通知图标
+  `@drawable/ic_stat_goodday` 只在 Dart 代码里以字符串引用
+  （`LocalNotificationGateway.androidIcon`），资源收缩器看不到这条引用，
+  会把 drawable 删掉 —— debug 包里有、release 包里没有，结果是 release 版
+  发通知时找不到图标而静默失败。
+
+  用 AGP 官方的 keep 机制钉住它：tools:keep 指定要保留的资源。
+  改这里之后请务必用 aapt2 dump resources 验证 release APK 里仍有该 drawable。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_goodday" />

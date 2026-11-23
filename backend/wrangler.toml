@@ -1,0 +1,48 @@
+# GoodDay API — Cloudflare Workers + Hono + D1 + KV
+# Free tier hard limits: worker CPU 10ms/request, D1 writes 100k rows/day, KV writes 1k/day.
+# KV is used for exactly one thing: refresh-token hash blacklist.
+
+name = "goodday-api"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+workers_dev = true
+
+# ---------------------------------------------------------------------------
+# default (local / dev)
+# ---------------------------------------------------------------------------
+[vars]
+ENVIRONMENT = "development"
+# Bearer of nothing: dev-only secret. Production uses `wrangler secret put JWT_SECRET`.
+JWT_SECRET = "dev-only-secret-do-not-use-in-production-32bytes"
+CORS_ORIGINS = "http://localhost:8787,http://127.0.0.1:8787,http://localhost:3000"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "goodday-dev"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "00000000000000000000000000000000"
+
+[observability]
+enabled = true
+
+# ---------------------------------------------------------------------------
+# production
+# ---------------------------------------------------------------------------
+[env.production]
+name = "goodday-api"
+workers_dev = false
+vars = { ENVIRONMENT = "production", CORS_ORIGINS = "https://app.goodday.app" }
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "goodday-prod"
+database_id = "REPLACE_WITH_PROD_D1_ID"
+migrations_dir = "migrations"
+
+[[env.production.kv_namespaces]]
+binding = "KV"
+id = "REPLACE_WITH_PROD_KV_ID"

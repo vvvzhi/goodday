@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动页背景：与 Flutter 主题的浅色底一致，避免启动时闪白/闪黑。 -->
+    <color name="goodday_splash_background">#FFFFFFFF</color>
+    <!-- 自适应图标底色，与 app_theme.dart 的 seedColor 一致。 -->
+    <color name="goodday_icon_background">#FF2F6FEB</color>
+</resources>

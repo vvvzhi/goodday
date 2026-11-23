@@ -1,0 +1,28 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  exclude:
+    # openapi_generator 产出的代码禁止手改，也不参与本包的 lint。
+    - lib/api/generated/**
+    - "**/*.g.dart"
+    - build/**
+    - android/**
+    - windows/**
+  errors:
+    invalid_annotation_target: ignore
+    # Flutter 3.50 把 flutter/material.dart 标记为 deprecated，迁移目标是
+    # package:material_ui（尚未随 SDK 提供，pub 上也不是稳定依赖）。
+    # 在 SDK 完成迁移前全局忽略这一条，避免每个 UI 文件都要逐行 ignore。
+    deprecated_member_use: ignore
+    # 构造函数用 `Foo({required X x}) : _x = x` 是这里的固定写法：
+    # 命名参数不能以下划线开头，所以 `this._x` 无法用于公开命名参数。
+    prefer_initializing_formals: ignore
+
+linter:
+  rules:
+    - prefer_final_locals
+    - unawaited_futures

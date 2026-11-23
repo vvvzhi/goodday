@@ -1,0 +1,1123 @@
+openapi: 3.1.0
+info:
+  title: GoodDay API
+  version: 1.0.0
+  summary: Single-user personal calendar — auth, incremental sync, thin REST fallbacks.
+  description: |
+    ## 设计要点
+
+    * **一个账号最多 3 台设备**（常见形态 1 台 Windows + 1 台 Android，第 3 个槽位
+      留给换机过渡或第二台桌面；满 3 台时按"优先同平台最旧、其次全局 LRU"淘汰），
+      无多人协作、无共享日历。
+    * **同步是唯一的数据通道**：客户端所有写操作都进 `POST /v1/sync`，逐条带
+      `clientOpId`（幂等）和 `baseRev`（乐观并发）。`since`/`cursor` 是**按用户单调递增**
+      的 `rev`。
+    * **服务端不展开 RRULE**，只做字符串白名单校验。重复日程 = 一个 master `Event`
+      （带 `rrule`）+ N 个 `EventOverride`（对某一次的修改或删除），由客户端在内存中展开。
+    * **软删除**：删除不产生 DELETE，而是墓碑变更（`deleted: true`, `data: null`），
+      以保证对端能拉到删除。
+    * **时间**：所有时刻字段是 UTC 毫秒整数（`*Utc` / `*At`），并始终成对带 IANA
+      `timezone`。全天事件以 `YYYY-MM-DD` 日期为准，`startUtc`/`endUtc` 仅作派生范围。
+    * **无服务端推送**：`reminders` 只是同步到设备的配置，实际调度 100% 本地完成。
+    * 错误统一使用 `Error` 信封；`code` 稳定，`message` 仅用于人类阅读。
+
+    ## 同步循环（客户端视角）
+
+    1. `GET /v1/sync?since=cursor` 直到 `hasMore == false`，本地事务提交后再推进 cursor。
+    2. `POST /v1/sync` 推送本地 pending ops（≤ 200 条/次）。
+    3. 收到 `conflict` 时按 `updatedAt` 做 LWW：本地更新则用 `currentRev` 作为新
+       `baseRev` 重推（最多 5 轮），否则接受 `serverDocument`。
+
+    ## 版本号
+
+    `rev` 由 `users.rev_counter` 分配，**按用户单调递增、唯一、不保证连续**。
+    `limit` 上限 500；`hasMore` 为 `true` 时立即再拉一次。
+  contact:
+    name: GoodDay
+    url: https://goodday.app
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  # wrangler dev 本地端点（http://127.0.0.1:8787）在此省略，避免与生产契约混淆。
+  - url: https://api.goodday.app
+    description: production
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: 注册、登录、刷新、登出
+  - name: me
+    description: 当前账号
+  - name: devices
+    description: 设备管理（最多 3 台，优先踢同平台最旧、其次全局 LRU）
+  - name: sync
+    description: 增量同步（唯一数据通道）
+  - name: events
+    description: 只读兜底查询，仅供排障/冷恢复，不参与提醒调度
+  - name: meta
+    description: 健康检查
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      tags: [meta]
+      summary: 健康检查（无需鉴权）
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, serverTime]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  serverTime:
+                    $ref: "#/components/schemas/EpochMillis"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /v1/auth/register:
+    post:
+      operationId: register
+      tags: [auth]
+      summary: 注册并绑定第一台设备
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: 注册成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokens"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: 邮箱已存在
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /v1/auth/login:
+    post:
+      operationId: login
+      tags: [auth]
+      summary: 登录（设备上限 3 台，超出时优先踢同平台最旧的，其次踢全局最久未活跃的）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokens"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/auth/refresh:
+    post:
+      operationId: refreshToken
+      tags: [auth]
+      summary: 用 refreshToken 换新的一对 token（轮换，旧 token 哈希进 KV 黑名单）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: 刷新成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokens"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      summary: 登出当前设备（refreshToken 哈希进 KV 黑名单）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequest"
+      responses:
+        "204":
+          description: 已登出
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/me:
+    get:
+      operationId: getMe
+      tags: [me]
+      summary: 当前账号信息
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      operationId: patchMe
+      tags: [me]
+      summary: 修改账号资料（不进入同步流，仅本机缓存）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                displayName:
+                  type: [string, "null"]
+                  maxLength: 64
+                defaultTimezone:
+                  $ref: "#/components/schemas/IanaTimezone"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/devices:
+    get:
+      operationId: listDevices
+      tags: [devices]
+      summary: 设备列表（最多 3 台）
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    maxItems: 3
+                    items:
+                      $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/devices/{deviceId}:
+    delete:
+      operationId: revokeDevice
+      tags: [devices]
+      summary: 踢掉某台设备（其 refreshToken 立即失效）
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "204":
+          description: 已注销
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/sync:
+    get:
+      operationId: pullChanges
+      tags: [sync]
+      summary: 增量拉取（rev > since 的全部变更，按 rev 升序）
+      description: |
+        数据源是服务端的 `change_log`（追加式变更流），`since` 是游标语义：
+        返回 `rev > since` 的变更，按 `rev` 升序。
+
+        * 返回空页时 `nextCursor` 与请求的 `since` **相同**，`hasMore=false`。
+        * `op='delete'` 的变更表现为 `deleted: true` + `data: null`。
+        * 同一实体在一个窗口内被多次修改会出现多条变更，客户端按 `rev` 升序回放。
+        * 游标推进规则：客户端必须在本地事务提交后才把 `nextCursor` 写入本地。
+
+        若 `since < oldestAvailableRev`（`change_log` 已过 180 天保留期）返回
+        `409 cursor_too_old`，客户端应清空本地库并以 `since=0` 全量重拉。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: 已应用的最大 rev；省略等价于 0（全量）
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: 游标过旧，需要全量重拉
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CursorTooOldError"
+    post:
+      operationId: pushChanges
+      tags: [sync]
+      summary: 批量推送变更（逐条幂等 + baseRev 乐观并发）
+      description: |
+        * 单次 ≤ 200 条 ops，请求体 ≤ 256KB。
+        * 按数组顺序应用；每条成功的 op 分配一个独立 rev。
+        * 单条失败不影响其他 op（逐条结果）。
+        * 相同 `clientOpId` 在 30 天内重放返回 `duplicate` 与原始结果，**不再写任何行**。
+        * `atomic: true` 时改为全有或全无（用于"此次及以后"拆分）：先预检全部 `baseRev`，
+          任一 op 不通过则 `committed: false` 且不写任何行。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRequest"
+      responses:
+        "200":
+          description: 逐条处理结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+  /v1/events:
+    get:
+      operationId: listEvents
+      tags: [events]
+      summary: 只读列事件（含重复主事件，**不展开**）
+      description: |
+        仅供排障与冷恢复使用。客户端正常路径是 `GET /v1/sync`；
+        提醒调度必须基于本地库 + 本地展开，不得依赖本接口。
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: 起始 UTC 毫秒（含）
+          schema:
+            type: integer
+            format: int64
+        - name: to
+          in: query
+          required: false
+          description: 结束 UTC 毫秒（含）
+          schema:
+            type: integer
+            format: int64
+        - name: calendarId
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: includeDeleted
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Event"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/events/{eventId}:
+    get:
+      operationId: getEvent
+      tags: [events]
+      summary: 只读单条事件（含 overrides）
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event, overrides]
+                properties:
+                  event:
+                    $ref: "#/components/schemas/Event"
+                  overrides:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/EventOverride"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    BadRequest:
+      description: 请求非法
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: 未认证 / token 失效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PayloadTooLarge:
+      description: 请求体超过限制
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: 触发边缘限流（Cloudflare Rate Limiting 规则，不占用 KV）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    # ---------------------------------------------------------------- primitives
+    EpochMillis:
+      type: integer
+      format: int64
+      description: UTC epoch milliseconds
+      minimum: 0
+    Rev:
+      type: integer
+      format: int64
+      description: |
+        该行最后一次变更的版本号。按用户单调递增、用户内唯一、不保证连续。
+        由 `users.rev_counter` 分配；墓碑（删除）同样会拿到新 rev。
+      minimum: 1
+    IanaTimezone:
+      type: string
+      description: IANA timezone name, e.g. `Europe/Berlin`
+      minLength: 1
+      maxLength: 64
+      examples: ["Europe/Berlin"]
+    DateOnly:
+      type: string
+      description: Calendar date, `YYYY-MM-DD`
+      pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+    RruleString:
+      type: string
+      description: |
+        RFC5545 RRULE only — no `DTSTART:`, no `EXDATE`, no line folding.
+        例：`FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261231T235959Z`。
+        服务端只做白名单/长度校验，不解析语义、不展开。
+        拒绝：`FREQ=SECONDLY`、`FREQ=MINUTELY`、`COUNT` > 5000。
+      minLength: 6
+      maxLength: 512
+      examples: ["FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261231T235959Z"]
+    EntityType:
+      type: string
+      enum: [calendar, event, event_override, tag]
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - bad_request
+            - unauthorized
+            - token_expired
+            - token_invalid
+            - token_revoked
+            - forbidden
+            - not_found
+            - conflict
+            - device_limit_exceeded
+            - cursor_too_old
+            - payload_too_large
+            - rrule_rejected
+            - internal
+        message:
+          type: string
+          maxLength: 300
+        details:
+          type: object
+          additionalProperties: true
+    CursorTooOldError:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [oldestAvailableRev]
+          properties:
+            oldestAvailableRev:
+              type: integer
+              format: int64
+              minimum: 0
+
+    # -------------------------------------------------------------------- auth
+    DevicePlatform:
+      type: string
+      enum: [windows, android]
+    DeviceRegistration:
+      type: object
+      description: 客户端在首次启动时生成的稳定设备标识
+      required: [id, name, platform]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: uuidv7，客户端生成并持久化
+          minLength: 8
+          maxLength: 64
+        name:
+          type: string
+          maxLength: 64
+        platform:
+          $ref: "#/components/schemas/DevicePlatform"
+        appVersion:
+          type: string
+          maxLength: 32
+    RegisterRequest:
+      type: object
+      required: [email, password, device]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        device:
+          $ref: "#/components/schemas/DeviceRegistration"
+        defaultTimezone:
+          $ref: "#/components/schemas/IanaTimezone"
+    LoginRequest:
+      type: object
+      required: [email, password, device]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        device:
+          $ref: "#/components/schemas/DeviceRegistration"
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      additionalProperties: false
+      properties:
+        refreshToken:
+          type: string
+          maxLength: 4096
+        deviceId:
+          type: string
+          maxLength: 64
+    LogoutRequest:
+      type: object
+      required: [refreshToken]
+      additionalProperties: false
+      properties:
+        refreshToken:
+          type: string
+          maxLength: 4096
+    User:
+      type: object
+      required: [id, email, defaultTimezone, createdAt]
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        email:
+          type: string
+          format: email
+        displayName:
+          type: [string, "null"]
+          maxLength: 64
+        defaultTimezone:
+          $ref: "#/components/schemas/IanaTimezone"
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+    Device:
+      type: object
+      required: [id, name, platform, createdAt, lastSeenAt]
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        name:
+          type: string
+          maxLength: 64
+        platform:
+          $ref: "#/components/schemas/DevicePlatform"
+        appVersion:
+          type: [string, "null"]
+          maxLength: 32
+        lastSeenAt:
+          $ref: "#/components/schemas/EpochMillis"
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+        revokedAt:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+    AuthTokens:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - accessExpiresAt
+        - refreshExpiresAt
+        - user
+        - device
+      properties:
+        accessToken:
+          type: string
+          description: JWT HS256，15 分钟；过期返回 `token_expired`，伪造/篡改返回 `token_invalid`
+        refreshToken:
+          type: string
+          description: |
+            32 字节随机串（base64url），**不是 JWT**。D1 只存 `SHA-256(token)`，
+            永不存明文；轮换后旧 token 的哈希进 KV 黑名单，重放返回 `token_revoked`。
+        accessExpiresAt:
+          $ref: "#/components/schemas/EpochMillis"
+        refreshExpiresAt:
+          $ref: "#/components/schemas/EpochMillis"
+        user:
+          $ref: "#/components/schemas/User"
+        device:
+          $ref: "#/components/schemas/Device"
+
+    # ---------------------------------------------------------------- entities
+    Reminder:
+      type: object
+      description: 提醒配置（仅同步，调度完全在设备本地）
+      required: [id, minutesBefore, enabled]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        minutesBefore:
+          type: integer
+          minimum: 0
+          maximum: 40320
+        enabled:
+          type: boolean
+    Tag:
+      type: object
+      required: [id, name, color, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        color:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+        updatedAt:
+          $ref: "#/components/schemas/EpochMillis"
+        deletedAt:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+    Calendar:
+      type: object
+      required: [id, name, color, sortOrder, isVisible, isDefault, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        name:
+          type: string
+          maxLength: 120
+        color:
+          type: string
+          pattern: "^#[0-9A-Fa-f]{6}$"
+        sortOrder:
+          type: integer
+          minimum: -10000
+          maximum: 10000
+        isVisible:
+          type: boolean
+        isDefault:
+          type: boolean
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+        updatedAt:
+          $ref: "#/components/schemas/EpochMillis"
+        deletedAt:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+    EventStatus:
+      type: string
+      enum: [confirmed, tentative, cancelled]
+    Event:
+      type: object
+      description: |
+        单次事件与重复主事件共用。`rrule != null` 表示这是一个系列 master，
+        展开锚点是 `timezone` 内的墙上时间（**不是**设备当前时区）。
+        全天事件以 `allDayStartDate`/`allDayEndDate`（右开区间）为准，
+        `startUtc`/`endUtc` 只是派生范围，用于排序与范围查询。
+      required:
+        - id
+        - calendarId
+        - title
+        - startUtc
+        - endUtc
+        - timezone
+        - isAllDay
+        - tagIds
+        - reminders
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        calendarId:
+          type: string
+          maxLength: 64
+        title:
+          type: string
+          maxLength: 500
+        description:
+          type: [string, "null"]
+          maxLength: 20000
+        location:
+          type: [string, "null"]
+          maxLength: 500
+        startUtc:
+          $ref: "#/components/schemas/EpochMillis"
+        endUtc:
+          $ref: "#/components/schemas/EpochMillis"
+        timezone:
+          $ref: "#/components/schemas/IanaTimezone"
+        isAllDay:
+          type: boolean
+        allDayStartDate:
+          oneOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        allDayEndDate:
+          oneOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        rrule:
+          oneOf:
+            - $ref: "#/components/schemas/RruleString"
+            - type: "null"
+        tagIds:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 64
+        reminders:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Reminder"
+        status:
+          $ref: "#/components/schemas/EventStatus"
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+        updatedAt:
+          $ref: "#/components/schemas/EpochMillis"
+        deletedAt:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+    OverrideKind:
+      type: string
+      enum: [modified, deleted]
+    EventOverride:
+      type: object
+      description: |
+        重复系列中**某一次**的例外。业务键是 `(eventId, occurrenceStartUtc)`。
+
+        * `kind = modified` → 该次出现整体替换为这份快照（字段完整，不与 master 做字段级 diff）。
+        * `kind = deleted` → 该次出现被删除（等价 EXDATE），快照字段为 null。
+
+        软删除这条 override 即"恢复默认"。
+      required:
+        - id
+        - eventId
+        - occurrenceStartUtc
+        - kind
+        - isAllDay
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        eventId:
+          type: string
+          description: master event id
+          maxLength: 64
+        occurrenceStartUtc:
+          description: RFC5545 RECURRENCE-ID —— 被替换那一次的**原始**开始时刻
+          $ref: "#/components/schemas/EpochMillis"
+        kind:
+          $ref: "#/components/schemas/OverrideKind"
+        isAllDay:
+          type: boolean
+        title:
+          type: [string, "null"]
+          maxLength: 500
+        description:
+          type: [string, "null"]
+          maxLength: 20000
+        location:
+          type: [string, "null"]
+          maxLength: 500
+        startUtc:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+        endUtc:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+        timezone:
+          oneOf:
+            - $ref: "#/components/schemas/IanaTimezone"
+            - type: "null"
+        allDayStartDate:
+          oneOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        allDayEndDate:
+          oneOf:
+            - $ref: "#/components/schemas/DateOnly"
+            - type: "null"
+        reminders:
+          type: array
+          maxItems: 8
+          items:
+            $ref: "#/components/schemas/Reminder"
+        createdAt:
+          $ref: "#/components/schemas/EpochMillis"
+        updatedAt:
+          $ref: "#/components/schemas/EpochMillis"
+        deletedAt:
+          oneOf:
+            - $ref: "#/components/schemas/EpochMillis"
+            - type: "null"
+
+    # -------------------------------------------------------------- sync: pull
+    CalendarChange:
+      type: object
+      required: [entity, id, rev, deleted]
+      properties:
+        entity:
+          type: string
+          const: calendar
+        id:
+          type: string
+        rev:
+          $ref: "#/components/schemas/Rev"
+        deleted:
+          type: boolean
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/Calendar"
+            - type: "null"
+    EventChange:
+      type: object
+      required: [entity, id, rev, deleted]
+      properties:
+        entity:
+          type: string
+          const: event
+        id:
+          type: string
+        rev:
+          $ref: "#/components/schemas/Rev"
+        deleted:
+          type: boolean
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/Event"
+            - type: "null"
+    EventOverrideChange:
+      type: object
+      required: [entity, id, rev, deleted]
+      properties:
+        entity:
+          type: string
+          const: event_override
+        id:
+          type: string
+        rev:
+          $ref: "#/components/schemas/Rev"
+        deleted:
+          type: boolean
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/EventOverride"
+            - type: "null"
+    TagChange:
+      type: object
+      required: [entity, id, rev, deleted]
+      properties:
+        entity:
+          type: string
+          const: tag
+        id:
+          type: string
+        rev:
+          $ref: "#/components/schemas/Rev"
+        deleted:
+          type: boolean
+        data:
+          oneOf:
+            - $ref: "#/components/schemas/Tag"
+            - type: "null"
+    Change:
+      oneOf:
+        - $ref: "#/components/schemas/CalendarChange"
+        - $ref: "#/components/schemas/EventChange"
+        - $ref: "#/components/schemas/EventOverrideChange"
+        - $ref: "#/components/schemas/TagChange"
+      discriminator:
+        propertyName: entity
+        mapping:
+          calendar: "#/components/schemas/CalendarChange"
+          event: "#/components/schemas/EventChange"
+          event_override: "#/components/schemas/EventOverrideChange"
+          tag: "#/components/schemas/TagChange"
+    PullResponse:
+      type: object
+      required: [nextCursor, hasMore, oldestAvailableRev, serverTime, changes]
+      properties:
+        nextCursor:
+          type: integer
+          format: int64
+          description: |
+            下一页的 `since`。等于本页最后一条变更的 `rev`；
+            `changes` 为空时等于请求传入的 `since`（客户端据此判定"没有新数据"）。
+          minimum: 0
+        hasMore:
+          type: boolean
+        oldestAvailableRev:
+          type: integer
+          format: int64
+          minimum: 0
+        serverTime:
+          $ref: "#/components/schemas/EpochMillis"
+        changes:
+          type: array
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/Change"
+
+    # -------------------------------------------------------------- sync: push
+    SyncOpKind:
+      type: string
+      enum: [upsert, delete]
+    SyncOpData:
+      oneOf:
+        - $ref: "#/components/schemas/Calendar"
+        - $ref: "#/components/schemas/Event"
+        - $ref: "#/components/schemas/EventOverride"
+        - $ref: "#/components/schemas/Tag"
+        - type: "null"
+    SyncOp:
+      type: object
+      required: [clientOpId, entity, op, id, baseRev, clientUpdatedAt]
+      additionalProperties: false
+      properties:
+        clientOpId:
+          type: string
+          description: 客户端生成的幂等键，uuidv7；30 天内重放返回 duplicate
+          minLength: 8
+          maxLength: 64
+        entity:
+          $ref: "#/components/schemas/EntityType"
+        op:
+          $ref: "#/components/schemas/SyncOpKind"
+        id:
+          type: string
+          maxLength: 64
+        baseRev:
+          type: [integer, "null"]
+          description: |
+            客户端所知的该行当前 rev。新建时传 `null`（若 id 已存在则 conflict）。
+            与 `entity` 类型无关，针对具体 id。
+          minimum: 1
+        clientUpdatedAt:
+          $ref: "#/components/schemas/EpochMillis"
+        data:
+          $ref: "#/components/schemas/SyncOpData"
+      description: |
+        `op = upsert` 时 `data` 必填且形状必须与 `entity` 匹配（服务端校验，不匹配则 rejected）。
+        `op = delete` 时 `data` 忽略，服务端只写墓碑并 `rev++`。
+    PushRequest:
+      type: object
+      required: [deviceId, ops]
+      additionalProperties: false
+      properties:
+        deviceId:
+          type: string
+          maxLength: 64
+        atomic:
+          type: boolean
+          default: false
+          description: |
+            `true` = 全有或全无。服务端先做一次冲突预检（按实体类型各 1 条查询，至多 4 条），
+            任一 op 命中 conflict/rejected 就**一行都不写**，返回 `committed: false`。
+            用于"此次及以后"拆分这种必须跨行一致的场景。
+        ops:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: "#/components/schemas/SyncOp"
+    OpStatus:
+      type: string
+      enum:
+        - applied
+        - duplicate
+        - conflict
+        - rejected
+    SyncOpResult:
+      type: object
+      required: [clientOpId, status]
+      properties:
+        clientOpId:
+          type: string
+        status:
+          $ref: "#/components/schemas/OpStatus"
+        rev:
+          oneOf:
+            - $ref: "#/components/schemas/Rev"
+            - type: "null"
+          description: applied/duplicate 时为新版本号
+        currentRev:
+          oneOf:
+            - $ref: "#/components/schemas/Rev"
+            - type: "null"
+          description: conflict 时服务端当前 rev，客户端用它作为新的 baseRev 重推
+        serverDocument:
+          oneOf:
+            - $ref: "#/components/schemas/SyncOpData"
+            - type: "null"
+          description: conflict 时的服务端当前文档，供 LWW 比较 updatedAt
+        reason:
+          type: [string, "null"]
+          maxLength: 200
+          description: rejected 时的人类可读原因，如 `calendar_not_found`
+    PushResponse:
+      type: object
+      required: [cursor, serverTime, committed, results]
+      properties:
+        cursor:
+          type: integer
+          format: int64
+          description: 处理完后该用户的 rev 水位（客户端可据此判断是否还有别处写入）
+          minimum: 0
+        serverTime:
+          $ref: "#/components/schemas/EpochMillis"
+        committed:
+          type: boolean
+          description: |
+            是否落盘。只有 `atomic: true` 且存在未应用的 op 时才会是 `false`，
+            此时**没有任何行被写入**（rev 区间可能已被烧掉，属正常）。非原子请求恒为 `true`。
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/SyncOpResult"
