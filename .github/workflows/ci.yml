@@ -1,0 +1,122 @@
+name: CI
+
+# 每次 push 到 main 与每个 PR 都跑一遍「能不能交付」的最小检查：
+#   * 客户端：格式 + 静态分析 + 全部单元/组件测试
+#   * 后端：类型检查 + 全部请求级测试 + `wrangler types` 能生成
+#
+# 这里不产物化（不 build apk/aab/msix）：打包要签名材料与 Android SDK，
+# 属于发布流程（BUILD.md §2/§3），不进 CI。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支的新提交取消上一次未跑完的任务，省 runner 时间。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 与 BUILD.md 记录的本机验证环境保持一致（Flutter 3.50.0 / Dart 3.14.0）。
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  contract:
+    name: contract + release preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 生成客户端只读 `app/tool/openapi_gen/openapi.yaml`（openapi-generator 处理不了
+      # `..` 路径）。两处不同步意味着有人改了契约却没重新生成客户端，或反过来。
+      - name: openapi.yaml matches the generator copy
+        run: |
+          if ! diff -u openapi.yaml app/tool/openapi_gen/openapi.yaml; then
+            echo "::error::openapi.yaml 与 app/tool/openapi_gen/openapi.yaml 不一致。"
+            echo "::error::改完契约后请在 app/tool/openapi_gen 下跑 scripts/generate.ps1 重新生成客户端。"
+            exit 1
+          fi
+
+      # 发布预检在 CI 上只做「仓库自身是否自洽」的部分（契约副本、msix_version 与
+      # pubspec 的对应关系、签名材料是否入库）。生产 D1/KV id 与 keystore 属于部署机器的
+      # 状态，CI 里必然缺失，所以不加 -Release（那样会硬失败），只把告警打出来。
+      - name: Release preflight (warnings allowed)
+        shell: pwsh
+        run: pwsh -NoProfile -File ./scripts/release_preflight.ps1
+
+  backend:
+    name: backend (typecheck + test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # `npm run types` 生成 worker-configuration.d.ts（backend/.gitignore 里，
+      # 不入库），先跑它保证 tsc 拿到的是最新 binding 类型。
+      - name: Generate Worker types
+        run: npm run types
+
+      # 双 tsconfig：src 与 test 的全局类型不同（workers-types vs + node）。
+      - name: Typecheck
+        run: npm run typecheck
+
+      # 请求级测试会起 Miniflare + 真实 SQLite D1，单核机器上串行跑（见 vitest.config.ts）。
+      - name: Test
+        run: npm test
+
+  client:
+    name: client (analyze + test)
+    # 必须是 Windows：`lib/features/settings/settings_page.dart` 用 `Platform.isWindows`
+    # 决定是否展示托盘/自启开关，相关组件测试在 Linux 上会直接失败；
+    # 而客户端的两个真实目标平台也只有 Windows 与 Android。
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # 生成代码（lib/api/generated）是 openapi_generator 的产物，不参与格式检查；
+      # 改格式等于改契约，只能通过 `app/tool/openapi_gen/scripts/generate.ps1` 重新生成。
+      - name: Check formatting
+        run: >
+          dart format --output=none --set-exit-if-changed
+          lib/core lib/features lib/domain lib/app.dart lib/main.dart
+          test integration_test
+
+      - name: Analyze
+        run: flutter analyze
+
+      # 单元 + 组件测试。`AppDatabase.memory()` 走 sqlite3 的 native assets，
+      # 由 pub 的 build hook 自动取预编译库，CI 上无需额外准备。
+      - name: Test
+        run: flutter test --reporter expanded

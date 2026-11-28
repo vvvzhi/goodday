@@ -1,6 +1,6 @@
 # 复制为 app/android/key.properties 后填写；不要提交本文件。
-# 相对路径以 app/android/app 为基准。
-storeFile=goodday-release.jks
+# 相对路径以 app/android/app 为基准；keystore 在 app/android/ 下，所以要写 ../
+storeFile=../goodday-release.jks
 storePassword=change-me
 keyAlias=goodday
 keyPassword=change-me

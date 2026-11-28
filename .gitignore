@@ -19,6 +19,15 @@ dist/
 .env.*
 .dev.vars
 
+# 签名材料——任何位置都不许入库（BUILD.md §2.1 / §3.3）。
+# Android: key.properties + keystore；MSIX: 自签名 pfx/cer（BUILD.md 让它们落在仓库根）。
+key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.cer
+
 # OS / temp
 Thumbs.db
 desktop.ini
