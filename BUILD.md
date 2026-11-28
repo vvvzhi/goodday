@@ -428,7 +428,22 @@ zone 还是 `pending` 时：`deploy` 能上传脚本，但自定义域名不解�
 npx wrangler deployments status --env production
 ```
 
-或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。
+或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。最新一次实测（2026-11-29）
+该 zone 仍是 `pending`，`api.gooddayai.eu.org` 无 DNS 记录。用 API 查询比面板更可靠：
+
+```powershell
+# 读 ~/.config/.wrangler/config/default.toml 里的 oauth_token 后：
+Invoke-RestMethod `
+  "https://api.cloudflare.com/client/v4/zones?name=gooddayai.eu.org" `
+  -Headers @{ Authorization = "Bearer <token>" } |
+  Select-Object -ExpandProperty result |
+  Select-Object name, status, name_servers
+# status 必须是 active；nameservers 应与 eu.org 上的 NS 委派一致。
+```
+
+注意：本机到 `dns.google` / `cloudflare-dns.com` 的 DoH 以及 `workers.dev`
+的 TLS 握手都被 SNI 阻断，所以不要用本机 `curl` 的连通性判断线上状态；
+以 Cloudflare API 和真实设备/代理网络上的访问结果为准。
 
 `JWT_SECRET` 用 `wrangler secret put` 写入，值只存在于本机
 `D:\opencode\goodday-secrets\`（仓库外），不在 `wrangler.toml` 里。
