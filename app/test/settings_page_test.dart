@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:goodday/core/auth/account_gateway.dart';
 import 'package:goodday/core/auth/auth_gateway.dart';
 import 'package:goodday/core/auth/auth_service.dart';
+import 'package:goodday/core/auth/devices_controller.dart';
 import 'package:goodday/core/auth/token_store.dart';
 import 'package:goodday/core/providers.dart';
 import 'package:goodday/core/settings/app_settings.dart';
@@ -46,6 +48,9 @@ void main() {
             deviceId: 'device-1',
           ),
         ),
+        // 设置页在登录态下会挂载设备管理区并请求 `GET /v1/devices`，
+        // 测试里不能走真实网络。
+        accountGatewayProvider.overrideWithValue(_FakeAccountGateway()),
       ],
     );
     addTearDown(container.dispose);
@@ -238,5 +243,57 @@ class _NoopAuthGateway implements AuthGateway {
     required String baseUrl,
     required String accessToken,
     required String refreshToken,
+  }) async {}
+}
+
+/// 设置页只用设备区做展示，测试里给固定数据即可。
+class _FakeAccountGateway implements AccountGateway {
+  @override
+  Future<List<Device>> listDevices({
+    required String baseUrl,
+    required String accessToken,
+  }) async {
+    return <Device>[
+      Device(
+        id: 'device-1',
+        name: '测试机',
+        platform: DevicePlatform.windows,
+        appVersion: '1.1.0',
+        lastSeenAt: 1700000000000,
+        createdAt: 1600000000000,
+        revokedAt: null,
+      ),
+    ];
+  }
+
+  @override
+  Future<User> getMe({
+    required String baseUrl,
+    required String accessToken,
+  }) async {
+    return User(
+      id: 'user-1',
+      email: 'u@example.com',
+      displayName: null,
+      defaultTimezone: 'Asia/Shanghai',
+      createdAt: 1600000000000,
+    );
+  }
+
+  @override
+  Future<User> patchMe({
+    required String baseUrl,
+    required String accessToken,
+    String? displayName,
+    String? defaultTimezone,
+  }) async {
+    return getMe(baseUrl: baseUrl, accessToken: accessToken);
+  }
+
+  @override
+  Future<void> revokeDevice({
+    required String baseUrl,
+    required String accessToken,
+    required String deviceId,
   }) async {}
 }

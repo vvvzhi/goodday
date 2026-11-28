@@ -16,6 +16,7 @@ import '../../core/time/time_formatter.dart';
 import '../../core/time/time_zone_service.dart';
 import '../../domain/domain.dart';
 import '../auth/login_page.dart';
+import 'devices_section.dart';
 
 /// 打开设置页（整页而不是弹层：桌面端窗口足够大，内容也较多）。
 Future<void> showSettingsPage(BuildContext context) {
@@ -154,7 +155,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           context: context,
           builder: (BuildContext context) => AlertDialog(
             title: const Text('退出登录'),
-            content: const Text('将清除本机保存的令牌并立即停止同步，本地日程数据保留。'),
+            content: const Text(
+              '将清除本机保存的令牌并立即停止同步，本地日程数据保留。\n\n'
+              '之后如果登录另一个账号，应用会先清空本机数据（两个账号不会混在一起）。',
+            ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.of(context).pop(false),
@@ -339,6 +343,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 ],
               ],
             ),
+            if (session != null && _sessionLoaded)
+              _Section(
+                title: '设备',
+                subtitle: '这个账号已经登录的设备。踢掉一台后，它下次刷新登录态就要重新登录。',
+                children: <Widget>[const DevicesSection()],
+              ),
             _Section(
               title: '时间',
               children: <Widget>[

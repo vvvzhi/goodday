@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/providers.dart';
 import '../../core/sync/sync_status.dart';
 import '../../core/time/time_formatter.dart';
+import '../auth/login_page.dart';
 
 /// 顶部同步状态条：offline / syncing / synced / error，未登录时显示本地模式。
 class SyncStatusBar extends ConsumerWidget {
@@ -49,25 +50,42 @@ class SyncStatusBar extends ConsumerWidget {
           icon: Icons.cloud_done_outlined,
           text: '已同步 ${formatter.formatTime(at)}',
         );
-      case SyncStatusError(:final String message, :final int? retryAt):
+      case SyncStatusError(
+        :final String message,
+        :final int? retryAt,
+        :final bool requiresReauth,
+      ):
         final TimeFormatter formatter = ref.watch(timeFormatterProvider);
         return _Bar(
           background: scheme.errorContainer,
           foreground: scheme.onErrorContainer,
           icon: Icons.sync_problem_outlined,
-          text: retryAt == null
+          text: requiresReauth
+              ? '$message · 这台设备可能已被移除'
+              : retryAt == null
               ? message
               : '$message · ${formatter.formatTime(retryAt)} 重试',
-          action: TextButton(
-            style: TextButton.styleFrom(
-              foregroundColor: scheme.onErrorContainer,
-              visualDensity: VisualDensity.compact,
-              minimumSize: const Size(48, 24),
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
-            onPressed: () => ref.read(syncEngineProvider).syncNow(),
-            child: const Text('立即重试'),
-          ),
+          action: requiresReauth
+              ? TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: scheme.onErrorContainer,
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(48, 24),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () => LoginPage.show(context),
+                  child: const Text('重新登录'),
+                )
+              : TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: scheme.onErrorContainer,
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(48, 24),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () => ref.read(syncEngineProvider).syncNow(),
+                  child: const Text('立即重试'),
+                ),
         );
     }
   }

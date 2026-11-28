@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/auth/account_isolation.dart';
 import '../../core/auth/auth_service.dart';
+import '../../core/bootstrap.dart';
 import '../../core/providers.dart';
 import '../../core/settings/app_settings.dart';
 
@@ -118,6 +120,32 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               deviceName: deviceName,
             );
 
+      // 换账号：本地库与同步游标是单账号的，必须先把上一个账号的数据清干净，
+      // 否则旧 outbox 会被推到新账号，旧日程也会混进新账号的视图。
+      final AppSettings before = ref.read(appSettingsProvider);
+      if (AccountIsolation.needsWipe(
+        lastUserId: before.lastUserId,
+        userId: result.user.id,
+      )) {
+        final bool ok = await _confirmWipe(
+          previousUserId: before.lastUserId,
+          email: result.user.email,
+        );
+        if (!ok) {
+          // 用户放弃换账号：把刚拿到的令牌清掉，回到原来的登录态。
+          await ref.read(tokenStoreProvider).clear();
+          if (mounted) setState(() => _busy = false);
+          return;
+        }
+        try {
+          await AccountIsolation(ref.read(appDatabaseProvider)).wipe();
+        } on Object catch (error) {
+          await ref.read(tokenStoreProvider).clear();
+          throw AuthFailure('清理本机旧账号数据失败，已取消登录：$error');
+        }
+        await ensureDefaultCalendar(ref.read);
+      }
+
       ref.read(serverConfigProvider).baseUrl = baseUrl;
       final AppSettingsController settings = ref.read(
         appSettingsProvider.notifier,
@@ -126,6 +154,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       if (ref.read(appSettingsProvider).deviceName != deviceName) {
         await settings.setDeviceName(deviceName);
       }
+      await settings.setLastUserId(result.user.id);
       final String accountTimeZone = result.user.defaultTimezone;
       if (ref.read(appSettingsProvider).timeZone.isEmpty &&
           accountTimeZone.isNotEmpty) {
@@ -144,6 +173,38 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 换账号确认：必须用户明确点「清空并登录」，默认不删。
+  Future<bool> _confirmWipe({
+    required String previousUserId,
+    required String email,
+  }) async {
+    if (!mounted) return false;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('切换到另一个账号'),
+        content: Text(
+          '这台设备上还留着另一个账号的数据（$previousUserId）。\n\n'
+          '本地库只保存一个账号的日程，登录 $email 之前必须先清空本机数据；'
+          '还没同步上去的改动会一起丢弃。原账号的数据在服务器上不受影响，'
+          '以后重新登录该账号会重新同步回来。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('清空并登录'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
   }
 
   // -------------------------------------------------------------------- build

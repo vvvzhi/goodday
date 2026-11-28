@@ -16,6 +16,7 @@ void main() {
         launchAtStartup: true,
         deviceId: '0193a7b4-0000-7000-8000-000000000001',
         deviceName: '办公电脑',
+        lastUserId: 'user-9',
       );
 
       final AppSettings parsed = AppSettings.fromJson(settings.toJson());
@@ -42,6 +43,7 @@ void main() {
       expect(parsed.launchAtStartup, AppSettings.defaults.launchAtStartup);
       expect(parsed.deviceId, AppSettings.defaults.deviceId);
       expect(parsed.deviceName, AppSettings.defaults.deviceName);
+      expect(parsed.lastUserId, AppSettings.defaults.lastUserId);
     });
 
     test('默认提醒去重、排序，并滤掉超过 7 天的值', () {
@@ -73,6 +75,7 @@ void main() {
       expect(AppSettings.defaults.closeToTray, isTrue);
       expect(AppSettings.defaults.weekStart, DateTime.monday);
       expect(AppSettings.defaults.deviceId, isEmpty);
+      expect(AppSettings.defaults.lastUserId, isEmpty);
     });
 
     test('服务器地址去掉末尾斜杠，空串保持空串', () {

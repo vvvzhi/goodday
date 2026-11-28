@@ -136,8 +136,10 @@ class SyncEngine {
     } on SyncHttpException catch (error) {
       if (error.isUnauthorized) {
         // 401 交给认证层处理，避免无意义地无限重试。
+        // 传到这里的 401 已经过一次自动刷新（见 `DioSyncTransport`），
+        // 说明本机令牌确实失效了（被移除或 refreshToken 过期），要引导重新登录。
         _cancelRetry();
-        _emit(SyncStatusError(_describe(error)));
+        _emit(SyncStatusError(_describe(error), requiresReauth: true));
       } else if (error.isCursorTooOld) {
         await _recoverFromCursorTooOld();
       } else {

@@ -352,6 +352,23 @@ void main() {
     expect((engine.status as SyncStatusError).retryAt, 8000 + 4000);
   });
 
+  test('401 且刷新失败：状态带 requiresReauth，且不排重试', () async {
+    transport.onPull = (int since) async {
+      throw const SyncHttpException(
+        statusCode: 401,
+        code: 'token_revoked',
+        message: 'token revoked',
+      );
+    };
+
+    await engine.syncNow();
+
+    final SyncStatusError status = engine.status as SyncStatusError;
+    expect(status.requiresReauth, isTrue);
+    expect(status.retryAt, isNull, reason: '401 不该自动重试');
+    expect(status.message, '登录已过期，请重新登录');
+  });
+
   test('cursor_too_old：清掉已同步行、保留 pending，并从 0 全量重拉', () async {
     await seedSyncedCalendar(id: 'c1', name: 'server', rev: 3);
     await store.saveCalendar(calendar(id: 'c-pending', name: 'pending-local'));

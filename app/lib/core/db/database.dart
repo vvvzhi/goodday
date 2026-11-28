@@ -234,4 +234,16 @@ class AppDatabase extends _$AppDatabase {
     final String? raw = await readMeta('cursor');
     return raw == null ? 0 : int.tryParse(raw) ?? 0;
   }
+
+  /// 换账号：清空全部业务行、outbox 与同步游标（单账号本地库不支持多租户）。
+  Future<void> wipeAll() async {
+    await transaction(() async {
+      await delete(events).go();
+      await delete(eventOverrides).go();
+      await delete(calendars).go();
+      await delete(tags).go();
+      await delete(outboxEntries).go();
+      await delete(syncMetaEntries).go();
+    });
+  }
 }

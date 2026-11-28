@@ -22,6 +22,7 @@ class AppSettings {
     this.launchAtStartup = false,
     this.deviceId = '',
     this.deviceName = '',
+    this.lastUserId = '',
   });
 
   /// 默认值：周一为一周起始、不指定时区（跟随设备）、默认提前 15 分钟提醒。
@@ -54,6 +55,13 @@ class AppSettings {
   /// 登录时上报的设备名称（最多 3 台设备，名称用于在服务端区分）。
   final String deviceName;
 
+  /// 最近一次成功登录的账号 id（服务端 `User.id`）。
+  ///
+  /// 本地库与同步游标**不区分账号**，所以登录另一个账号前必须先清空本地数据，
+  /// 否则两个账号的日程会混在一起、outbox 还会把 A 的改动推到 B 的账号上。
+  /// 空串表示还没登录过任何账号（纯本地使用）。
+  final String lastUserId;
+
   AppSettings copyWith({
     int? weekStart,
     String? timeZone,
@@ -63,6 +71,7 @@ class AppSettings {
     bool? launchAtStartup,
     String? deviceId,
     String? deviceName,
+    String? lastUserId,
   }) {
     return AppSettings(
       weekStart: weekStart ?? this.weekStart,
@@ -74,6 +83,7 @@ class AppSettings {
       launchAtStartup: launchAtStartup ?? this.launchAtStartup,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
+      lastUserId: lastUserId ?? this.lastUserId,
     );
   }
 
@@ -87,6 +97,7 @@ class AppSettings {
     'launchAtStartup': launchAtStartup,
     'deviceId': deviceId,
     'deviceName': deviceName,
+    'lastUserId': lastUserId,
   };
 
   String toJsonString() => jsonEncode(toJson());
@@ -127,6 +138,9 @@ class AppSettings {
       deviceName: json['deviceName'] is String
           ? (json['deviceName']! as String).trim()
           : fallback.deviceName,
+      lastUserId: json['lastUserId'] is String
+          ? (json['lastUserId']! as String).trim()
+          : fallback.lastUserId,
     );
   }
 
@@ -147,7 +161,8 @@ class AppSettings {
       other.closeToTray == closeToTray &&
       other.launchAtStartup == launchAtStartup &&
       other.deviceId == deviceId &&
-      other.deviceName == deviceName;
+      other.deviceName == deviceName &&
+      other.lastUserId == lastUserId;
 
   @override
   int get hashCode => Object.hash(
@@ -159,6 +174,7 @@ class AppSettings {
     launchAtStartup,
     deviceId,
     deviceName,
+    lastUserId,
   );
 }
 
@@ -289,6 +305,11 @@ class AppSettingsController extends Notifier<AppSettings> {
 
   Future<void> setDeviceName(String value) {
     return update(state.copyWith(deviceName: value.trim()));
+  }
+
+  /// 记录「这个本地库现在装的是谁的账号数据」。换账号前由登录流程先清库。
+  Future<void> setLastUserId(String value) {
+    return update(state.copyWith(lastUserId: value.trim()));
   }
 
   /// 只负责持久化；调用方还要写 `appTimeZoneProvider`（它驱动展示与 RRULE 展开）。

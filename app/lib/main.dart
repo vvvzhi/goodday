@@ -134,7 +134,7 @@ Future<ProviderContainer> bootstrapContainer({
   container.read(appSettingsProvider.notifier).load(settings);
   container.read(appTimeZoneProvider.notifier).update(timeZone);
   container.read(authSessionProvider.notifier).seed(session);
-  await ensureDefaultCalendar(container);
+  await ensureDefaultCalendar(container.read);
 
   // 登录/退出后立即启停同步，不需要重启应用。
   container.listen<AuthSession?>(authSessionProvider, (

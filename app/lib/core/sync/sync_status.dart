@@ -24,9 +24,18 @@ final class SyncStatusSynced extends SyncStatus {
 }
 
 /// 同步失败；`retryAt` 是下一次自动重试的时刻（UTC 毫秒），null 表示不会自动重试。
+///
+/// `requiresReauth` 为真表示 401 且刷新登录态也失败：本机令牌已经不可用，
+/// 通常是「这台设备在别处被移除」或 refreshToken 过期。此时自动重试没有意义，
+/// 界面要引导用户重新登录。
 final class SyncStatusError extends SyncStatus {
-  const SyncStatusError(this.message, {this.retryAt});
+  const SyncStatusError(
+    this.message, {
+    this.retryAt,
+    this.requiresReauth = false,
+  });
 
   final String message;
   final int? retryAt;
+  final bool requiresReauth;
 }
