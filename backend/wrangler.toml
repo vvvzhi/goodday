@@ -34,15 +34,17 @@ enabled = true
 # ---------------------------------------------------------------------------
 [env.production]
 name = "goodday-api"
-workers_dev = false
+# No custom zone on this account, so the only reachable entry point is the
+# account's workers.dev subdomain: https://goodday-api.goodday-zwei1998.workers.dev
+workers_dev = true
 vars = { ENVIRONMENT = "production", CORS_ORIGINS = "https://app.goodday.app" }
 
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "goodday-prod"
-database_id = "REPLACE_WITH_PROD_D1_ID"
+database_id = "c1722cfa-148f-4728-9d5c-c6ef89c779d9"
 migrations_dir = "migrations"
 
 [[env.production.kv_namespaces]]
 binding = "KV"
-id = "REPLACE_WITH_PROD_KV_ID"
+id = "798f48fd1fbd4ef2a69b42ee0f826043"

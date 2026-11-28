@@ -655,6 +655,12 @@ flutter build appbundle --release      # → app-release.aab（62.2 MB，Play �
 # Windows MSIX（复用已有 Release 产物；证书参数见「6）Windows MSIX 安装包」）
 dart run msix:create --build-windows false `
   --certificate-path <pfx 路径> --certificate-password <口令>
+
+# backend 下（与客户端一起跑才算完整验收）
+cd ..\backend
+npm run typecheck                 # src 与 test 两份 tsconfig
+npm test                          # 6 文件 / 100 用例，含真实 D1/KV 的请求级测试
+npm run types                     # wrangler types，不应产生 diff
 ```
 
 首次 `flutter test` / `flutter build` 会触发 `sqlite3` 的 native assets hook：Windows 用
@@ -685,21 +691,41 @@ GitHub；否则按「5）Android 构建产物校验」里的哈希校验 + 缓�
 | `test/app_settings_test.dart` | 设置 JSON 往返、坏字段回落、提醒去重排序、落盘与写失败降级 |
 | `test/ics_exporter_test.dart` | UTC/全天/`VALUE=DATE`、RRULE 原样、EXDATE、RECURRENCE-ID、转义与 75 字节折行 |
 | `test/settings_page_test.dart` | 设置页分组、服务器地址保存、周起始日、默认提醒、时区搜索、退出登录、登录入口、Windows 开关 |
+| `test/devices_section_test.dart` | 设备列表、本机标记与不可自我移除、踢设备（确认/取消/失败）、改显示名称、access token 过期自动刷新重试 |
+| `test/sync_status_bar_test.dart` | 本地模式、普通错误的重试入口、401 且刷新失败的「重新登录」引导 |
+| `test/account_isolation_test.dart` | 换账号判定三态、清库清 outbox 与游标、清库后重建默认日历 |
 | `test/auth_service_test.dart` | 登录/注册、设备信息上报、刷新令牌轮换与并发去重、登出兜底、认证错误码翻译 |
 | `test/login_page_test.dart` | 登录成功落设置与会话、默认时区、密码错误、注册校验、服务器地址校验 |
 | `integration_test/login_sync_test.dart` | **Windows 实跑**：注册 → DPAPI 落令牌 → 事件 push 到真实 Worker → 登出拉黑 refreshToken → 重新登录复用同一设备名额 |
 
+> 后端自己的请求级测试（真实 D1/KV，覆盖认证/sync/设备淘汰/CORS/错误信封）在
+> `backend/test/`，用 `cd backend; npm test` 跑，共 6 文件 100 用例。
+> 设计取舍与两个已知陷阱见 `BUILD.md` §7。
+
+## 持续集成
+
+`.github/workflows/ci.yml` 在每次 push 到 `main` 与每个 PR 上跑三个 job：契约副本
+一致性、后端（types + typecheck + test）、客户端（format + analyze + test）。
+客户端的 job 固定在 `windows-latest`——`settings_page.dart` 的托盘/自启分组由
+`Platform.isWindows` 控制，Linux runner 上相应用例必挂。CI 不产出安装包，
+那属于 `BUILD.md` §2/§3 的人工发布步骤。详见 `BUILD.md` §6。
+
 ## 已知限制
 
 * **登录页已接入**：账号 = 邮箱 + 密码 + 自建服务器地址，登录/注册成功后立即启动同步；
-  401 会用 refreshToken 轮换并重试一次。应用仍按**单账号**设计：本地库与同步游标不区分
-  `userId`，退出后登录另一个账号前应清掉应用数据（同一账号重新登录不受影响）。
+  401 会用 refreshToken 轮换并重试一次。应用按**单账号**设计：本地库与同步游标不区分
+  `userId`，因此换账号登录会先弹确认框并清空本机数据（`lastUserId` 记录上次登录的账号；
+  同一账号重新登录、以及从未登录过的纯本地首登都不清库）。清库范围是业务表 + outbox +
+  同步游标，不动设置与令牌。
 * 未设置时区时，登录会采用账号的 `defaultTimezone`；之后以本机设置为准。
   未登录时设备时区按整小时偏移映射成 `Etc/GMT±N`（半小时/45 分钟偏移回退 UTC）。
 * 桌面端编辑面板固定 320px 宽；窄窗口（900–1000px）下主视图会偏窄，属于可接受取舍。
 * 列表视图的窗口是「锚点前一天起 120 天」，搜索只在这段窗口内过滤。
 * 生成客户端的 `SyncApi` 未用于同步（oneOf 摊平问题，见“生成代码的使用边界”），
-  登录/刷新/登出直接用 `AuthApi`（见 `core/auth/auth_gateway.dart`）；设备管理暂未接入 UI。
+  登录/刷新/登出直接用 `AuthApi`（见 `core/auth/auth_gateway.dart`）；
+  账号与设备管理（`GET/PATCH /v1/me`、`GET/DELETE /v1/devices`）走
+  `core/auth/account_gateway.dart` + `core/auth/devices_controller.dart`，
+  UI 在设置页「设备」区（`features/settings/devices_section.dart`）。
 * Windows 上数据库文件在 `%APPDATA%` 的 app support 目录；测试用 `NativeDatabase.memory()`。
 * **已在本机实跑**（Windows Server 2022 + Visual Studio 2026 + Flutter 3.50.0）：
   `flutter build windows --debug/--release` 均成功，`goodday.exe` 启动正常（写设置与

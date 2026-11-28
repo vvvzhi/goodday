@@ -41,10 +41,13 @@ msix_version: 1.0.1.0   # 与上一条一起改；MSIX 只读这个字段
 
 ```powershell
 # 在 app/android 下执行；goodday-release.jks 与 key.properties 都已被 .gitignore 忽略
-keytool -genkeypair -v -keystore goodday-release.jks `
+keytool -genkeypair -v -keystore goodday-release.jks -storetype JKS `
   -keyalg RSA -keysize 2048 -validity 10000 -alias goodday `
   -dname "CN=GoodDay, OU=Mobile, O=GoodDay, L=Shanghai, ST=Shanghai, C=CN"
 ```
+
+> `-storetype JKS` 必须显式给：JDK 21 的 `keytool` 默认生成 PKCS12，而 AGP 按
+> JKS 读，不写这一项会在打包时报 keystore 格式不匹配。
 
 > 密钥文件、口令、`key.properties` **禁止提交**（`android/.gitignore` 已覆盖
 > `key.properties`、`**/*.jks`、`**/*.keystore`）。丢了密钥就无法给已安装用户升级，
@@ -58,16 +61,18 @@ keytool -genkeypair -v -keystore goodday-release.jks `
 Copy-Item app\android\key.properties.example app\android\key.properties
 ```
 
-`app/android/key.properties`：
+`app/android/key.properties`（`storeFile` 指向上级目录里的 keystore）：
 
 ```properties
-storeFile=goodday-release.jks
+storeFile=../goodday-release.jks
 storePassword=******
 keyAlias=goodday
 keyPassword=******
 ```
 
-- `storeFile` 的相对路径以 `app/android/app` 为基准（也可写绝对路径）。
+- `storeFile` 的相对路径以 `app/android/app` 为基准（也可写绝对路径）。keystore 放在
+  `app/android/goodday-release.jks`，所以这里必须写 `../goodday-release.jks`，写成
+  `goodday-release.jks` 会被解析到 `app/android/app/` 下并报「keystore 不存在」。
 - CI 里可以不落文件，改用环境变量（同名项**优先于** `key.properties`）：
 
 | 环境变量 | 对应字段 |
@@ -120,8 +125,10 @@ $bt = "$env:TEMP\bundletool-all.jar"
 Invoke-WebRequest "https://ghfast.top/https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" -OutFile $bt
 java -jar $bt dump manifest --bundle=$aab
 
-# 2) 验签（自签名无时间戳时 jarsigner 仍应退出 0）
+# 2) 验签（自签名 + 无时间戳时 jarsigner 会以 -1 退出，那是预期：
+#    "PKIX path building failed" 与 "没有时间戳" 两条警告，签名本身有效）
 & "$env:JAVA_HOME\bin\jarsigner.exe" -verify -verbose $aab
+& "$env:JAVA_HOME\bin\keytool.exe" -printcert -jarfile $aab   # 看 Owner 是否为 CN=GoodDay
 
 # 3) 三 ABI 的 .so 都在
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -134,10 +141,10 @@ $zip.Dispose()
 
 | 检查项 | 结果 |
 | --- | --- |
-| 构建 | `bundleRelease` 成功，86.5 s，产物 **62.2 MB** |
+| 构建 | `bundleRelease` 成功，产物 **62.4 MB**（65,372,028 B） |
 | 清单（bundletool） | `package=com.goodday.goodday`、`versionCode=1`、`versionName=0.1.0`、`minSdkVersion=24`、`targetSdkVersion=35`、`compileSdkVersion=37` |
 | 权限 | `POST_NOTIFICATIONS`、`SCHEDULE_EXACT_ALARM`、`RECEIVE_BOOT_COMPLETED`、`VIBRATE`、`WAKE_LOCK`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SHORT_SERVICE` |
-| 签名 | `jarsigner -verify` 退出码 0，`META-INF/ANDROIDD.SF/.RSA/MANIFEST.MF` 齐全（无 `key.properties` 时回落 debug 证书，有效期至 2056-11-13） |
+| 签名 | 用真实 release keystore 签名（非 debug 回落）：`keytool -printcert` 的 Owner = `CN=GoodDay, OU=Mobile, O=GoodDay, L=Shanghai, ST=Shanghai, C=CN`，SHA256 `4D:72:7A:89:…:11:5A`。`jarsigner -verify` 退出 -1 属预期（自签名无 PKIX 链 + 无时间戳） |
 | ABI | `arm64-v8a`、`armeabi-v7a`、`x86_64`，各含 `libapp.so`（AOT）+ `libflutter.so` + `libsqlite3.so` + `libdartjni.so` |
 | 结构 | `BundleConfig.pb`、`base/manifest/AndroidManifest.xml`、`base/resources.pb` |
 | 通知图标 | `base/resources.pb` 里 `ic_stat_goodday` **存在**（release 收缩没删掉） |
@@ -269,9 +276,9 @@ $zip.Dispose()
 
 | 检查项 | 结果 |
 | --- | --- |
-| 打包 | `dart run msix:create` 成功，`goodday.msix` **14.72 MB**（124 个条目，解压后 34.31 MB） |
+| 打包 | `dart run msix:create` 成功，`goodday.msix` **15.47 MB**（15,471,060 B） |
 | identity | `Name=com.goodday.goodday` / `Version=1.1.0.1` / `Publisher=CN=GoodDay` / `x64` |
-| 签名 | `CN=GoodDay` 自签名 + DigiCert 时间戳；证书受信任后 `signtool verify /pa` **退出码 0** |
+| 签名 | `CN=GoodDay` 自签（SHA1 `6F861D00…`，与 `goodday-signing.pfx` 一致）+ DigiCert RFC3161 时间戳；`signtool verify /pa` **退出码 0** |
 | 清单 | `startupTask TaskId=GoodDay Enabled=false`、`internetClient` + `runFullTrust`、`Windows.Desktop MinVersion=10.0.17763.0` |
 | 资源 | `Images/` 下 82 张各尺寸图标（含 14 张 `Square44x44Logo.altform-unplated_*`）、5 个 `resources*.pri`、`[Content_Types].xml`、`AppxBlockMap.xml`、`AppxSignature.p7x` 齐全 |
 | 安装 | `Add-AppxPackage` 成功，`Get-AppxPackage` 显示 `1.1.0.1 / X64 / Status=Ok`，`C:\Program Files\WindowsApps\com.goodday.goodday_1.1.0.1_x64__<hash>` 共 123 个文件 |
@@ -384,9 +391,38 @@ flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://<worker �
 
 或在应用「设置 → 服务器 → 服务器地址」里填写，保存后重启应用生效。
 
+### 4.5 当前生产实例
+
+账号 `c429f12c2f5f0578b07e5048c99ec498` 下已建好的资源，值同时写在
+`backend/wrangler.toml` 的 `[env.production]`：
+
+| 资源 | 值 |
+|---|---|
+| Worker | `goodday-api` |
+| D1 | `goodday-prod` / `c1722cfa-148f-4728-9d5c-c6ef89c779d9` |
+| KV | `798f48fd1fbd4ef2a69b42ee0f826043` |
+| 访问入口 | `https://goodday-api.goodday-zwei1998.workers.dev` |
+| 健康检查 | `https://goodday-api.goodday-zwei1998.workers.dev/v1/health` |
+
+该账号没有托管任何 zone（`zones: 0`），所以只能用 workers.dev 子域：
+`[env.production]` 里必须保持 `workers_dev = true`，否则 `wrangler deploy` 会报
+`No deploy targets` —— Worker 上传成功但没有任何路由可访问。将来接入自有域名后，
+改成 `routes = [{ pattern = "api.example.com", custom_domain = true }]` 再关闭
+`workers_dev`。
+
+`JWT_SECRET` 用 `wrangler secret put` 写入，值只存在于本机
+`D:\opencode\goodday-secrets\`（仓库外），不在 `wrangler.toml` 里。
+
 ---
 
 ## 5. 发布检查清单
+
+先跑预检（见 §5.1），它会替掉下面一半的人工勾选：
+
+```powershell
+# 仓库根目录；发布前必须用 -Release，缺签名材料/生产 id 会直接失败
+powershell -ExecutionPolicy Bypass -File scripts\release_preflight.ps1 -Release
+```
 
 ```powershell
 # 客户端
@@ -407,10 +443,118 @@ npm run db:migrate:prod
 npm run deploy
 ```
 
-- [ ] `pubspec.yaml` 的 `version` 与 `msix_version` 都已递增
+- [ ] `pubspec.yaml` 的 `version` 与 `msix_version` 都已递增（预检已校验对应关系）
 - [ ] 签名用的是 release keystore（不是 debug 回落）
 - [ ] MSIX 清单里的 `Publisher` 与 `msix_config.publisher` 一致（不一致说明漏了 `--certificate-path`，回落到了测试证书）
-- [ ] `key.properties`、`*.jks`、`*.pfx`、`*.cer` 没有出现在提交里
+- [ ] `git status` 里没有 `key.properties`、`*.jks`、`*.keystore`、`*.p12`、`*.pfx`、`*.cer`
+      （根目录 `.gitignore` 已覆盖任意路径，但仍建议眼看一遍——ignore 规则挡不住 `git add -f`）
 - [ ] `JWT_SECRET` 只在 `wrangler secret` 里，不在 `wrangler.toml`
 - [ ] 生产 `CORS_ORIGINS` 与实际域名一致
 - [ ] 安装包在干净机器上能装（证书已信任 / versionCode 高于上一版）
+
+### 5.1 发布预检脚本
+
+`scripts/release_preflight.ps1` 把「不会报错、只会在后面炸掉」的几类问题做成硬检查：
+
+| 检查 | 不管就会怎样 |
+| --- | --- |
+| 根 `openapi.yaml` 与 `app/tool/openapi_gen/openapi.yaml` 一致 | 客户端按旧契约生成，字段静默丢失 |
+| `wrangler.toml` 无 `REPLACE_WITH_*` | 部署到一个不存在的 D1/KV，或部署失败在最后一步 |
+| `[env.production]` 无 `JWT_SECRET` | 生产用 dev 密钥签 token |
+| 生产 `CORS_ORIGINS` 是 https 且不含 localhost | 客户端所有请求被 CORS 挡掉 |
+| `msix_version` = `1.<minor>.<patch>.<build>` | 安装报 `0x80073CFB` / `0x80073D06`，且看起来像证书问题 |
+| `key.properties` 不是示例口令、keystore 存在 | APK/AAB 静默落回 debug 证书 |
+| 5 类签名路径都被 `.gitignore` 命中，且没有已跟踪的签名文件 | 签名材料进公开仓库 |
+
+两级严格度：
+
+- 默认（不带 `-Release`）：**仓库自身**不自洽（契约副本、版本算术、签名材料入库）直接失败；
+  **这台机器**没准备好（无生产 id、无 keystore）只告警。日常开发与 CI 用这一档。
+- `-Release`：上面两类全部失败。发布前必须跑过。
+
+已实测：把 `msix_version` 改成 `1.0.9.9` 后脚本以 exit 1 报
+`msix_version is 1.0.9.9 but BUILD.md section 1 asks for 1.1.0.1`，改回即恢复
+`PREFLIGHT PASSED`。当前仓库跑默认档是 `PREFLIGHT PASSED with 2 warning(s)`
+（生产 D1/KV id 未填、本机无 release keystore）。
+
+---
+
+## 6. CI
+
+`.github/workflows/ci.yml`，push 到 `main` 与所有 PR 都跑，共三个 job：
+
+| job | runner | 做什么 |
+| --- | --- | --- |
+| `contract` | `ubuntu-latest` | `diff` 根 `openapi.yaml` 与生成器副本；再跑 `scripts/release_preflight.ps1`（不加 `-Release`） |
+| `backend` | `ubuntu-latest` | `npm ci` → `npm run types` → `npm run typecheck` → `npm test` |
+| `client` | `windows-latest` | `flutter pub get` → `dart format --set-exit-if-changed` → `flutter analyze` → `flutter test` |
+
+几个刻意的选择：
+
+- **客户端必须跑在 Windows 上。** `features/settings/settings_page.dart` 用
+  `Platform.isWindows` 决定是否渲染托盘/自启开关，`settings_page_test.dart`
+  直接断言这几项存在，Linux runner 上必挂。客户端的真实目标平台也只有
+  Windows 与 Android。
+- **CI 不打包。** 打 apk/aab 要 Android SDK 与 release keystore，打 msix 要
+  `--certificate-path`，都属于 §2/§3 的人工发布步骤；签名材料也永远不进仓库。
+- **`contract` 这个 job 存在的理由：** 生成器只认 `app/tool/openapi_gen/openapi.yaml`
+  （openapi-generator 处理不了 `..` 路径），`scripts/generate.ps1` 会先把它从根目录
+  拷过去。两处不同步就说明「改了契约没重新生成客户端」或「改了生成物没改契约」，
+  这是 `AGENTS.md` 里「契约唯一来源」约定最容易失守的地方。
+- **格式检查排除了 `lib/api/generated`。** 那是生成代码，格式由生成器决定；
+  对它跑 `dart format` 只会造出纯噪声 diff（曾误格式化 55 个文件，已回滚）。
+
+本地等价命令（与 CI 逐一对应）：
+
+```powershell
+# contract
+if ((Get-FileHash openapi.yaml).Hash -ne (Get-FileHash app\tool\openapi_gen\openapi.yaml).Hash) { throw '契约副本不同步' }
+
+# backend
+cd backend
+npm run types; npm run typecheck; npm test
+
+# client
+cd ..\app
+dart format --output=none --set-exit-if-changed lib/core lib/features lib/domain lib/app.dart lib/main.dart test integration_test
+flutter analyze
+flutter test
+```
+
+---
+
+## 7. 后端测试
+
+`backend/test/` 分两层，都在 `npm test` 里：
+
+| 层 | 文件 | 覆盖 |
+| --- | --- | --- |
+| 纯函数 | `conflict` / `crypto` / `rrule` | 乐观并发判定、PBKDF2 与 base64、RRULE 白名单 |
+| 请求级 | `http_auth` / `http_sync` | 真实路由 + 中间件 + 真实 D1/KV |
+
+请求级测试**不是** mock：`test/harness.ts` 用 Miniflare 起一个真实的 D1（SQLite）与 KV，
+把 `migrations/0001_init.sql` 跑进去，然后把 bindings 交给 Hono 的 `app.request(..., env)`。
+所以监听链路都是真的 —— 中间件顺序、CORS 白名单、zod 校验、错误信封、`content-length`
+限制、`db.batch()` 事务语义、`ROW_NUMBER()` 级联，全都按生产路径执行。
+
+```powershell
+cd backend
+npm test                  # 6 文件 / 100 用例
+npm run typecheck         # src 与 test 两份 tsconfig 都过
+```
+
+为什么不用官方推荐的 `@cloudflare/vitest-pool-workers`：它的 `workerd` postinstall
+在本机被 npm 拦掉（`install-scripts approve` 未放行），子依赖里的二进制是空的。
+Miniflare v3 本来就随 `wrangler` 装着，`d1Databases`/`kvNamespaces` 提供同样的运行时语义，
+且完全由 Node 驱动，不额外依赖二进制。
+
+两个已知的测试陷阱（都已处理，别再踩）：
+
+1. **`db.exec()` 不能跑整份迁移**。D1 要求脚本第一行就是语句，文件开头的 `--` 注释会让它
+   报 `SQL code did not contain a statement`。harness 里的 `splitStatements()` 按分号切分
+   并正确处理字符串字面量里的 `;` 与 `--`，另有 `migration_split.test.ts` 单独钉住它。
+2. **设备淘汰测试不能依赖真实时钟**。`last_seen_at ASC` 决定谁被淘汰，而一次测试里几次
+   登录可能落在同一毫秒。测试显式把已有行的时间往前推一分钟，让「最旧」无歧义。
+   另外 `MAX_DEVICES = 3` 意味着**注册 1 台 + 登录 2 台正好占满**，要登录第 3 台才会触发淘汰
+   —— 之前写成「登录 2 台就期望淘汰」是错的。
+
