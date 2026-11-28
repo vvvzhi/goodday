@@ -5,7 +5,7 @@
 import 'package:goodday_api/api.dart';
 ```
 
-All URIs are relative to *https://api.goodday.app*
+All URIs are relative to *https://api.gooddayai.eu.org*
 
 Method | HTTP request | Description
 ------------- | ------------- | -------------

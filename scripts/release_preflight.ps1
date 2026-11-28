@@ -96,7 +96,12 @@ try {
         }
 
         # Production must not carry the dev JWT secret; it belongs in `wrangler secret`.
-        $prodBlock = [regex]::Match($wrangler, '(?s)\[env\.production\][^\[]*')
+        # The block ends at the next line whose first char is `[` (a table header).
+        # Anchoring on the line start matters: inline arrays such as
+        # `routes = [{ pattern = "api.example.com", custom_domain = true }]`
+        # also contain `[`, and the old `[^\[]*` pattern cut the block off
+        # right there (CORS_ORIGINS then looked "missing").
+        $prodBlock = [regex]::Match($wrangler, '(?ms)^\[env\.production\][^\n]*\n(?:(?!^\[).*\n?)*')
         if (-not $prodBlock.Success) {
             Fail '[env.production] block missing from wrangler.toml'
         }
@@ -122,6 +127,31 @@ try {
                 }
                 else {
                     Ok "production CORS_ORIGINS = $cors"
+                }
+            }
+
+            # Production must be reachable on a hostname we control. A workers.dev
+            # entry point silently breaks on networks that reset the SNI, which is
+            # exactly how the original deployment "worked" while being unusable.
+            $routesMatch = [regex]::Match($prodBlock.Value, '(?m)^\s*routes\s*=\s*(.+)$')
+            if (-not $routesMatch.Success) {
+                EnvProblem 'no `routes` in [env.production]; production has no custom domain (workers.dev only)'
+            }
+            else {
+                $routeText = $routesMatch.Groups[1].Value
+                $hosts = [regex]::Matches($routeText, 'pattern\s*=\s*"([^"]+)"') |
+                    ForEach-Object { $_.Groups[1].Value }
+                if (-not $hosts) {
+                    EnvProblem "cannot read a pattern from [env.production] routes: $routeText"
+                }
+                elseif ($hosts | Where-Object { $_ -like '*.workers.dev' }) {
+                    Fail "[env.production] routes still point at workers.dev: $($hosts -join ', ')"
+                }
+                elseif ($routeText -notmatch 'custom_domain\s*=\s*true') {
+                    EnvProblem "[env.production] routes are not custom domains; a plain zone route needs a proxied DNS record: $routeText"
+                }
+                else {
+                    Ok "production custom domain = $($hosts -join ', ')"
                 }
             }
         }

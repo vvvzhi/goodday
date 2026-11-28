@@ -377,7 +377,7 @@ npm run deploy         # wrangler deploy --env production
 部署后用生产域名自检：
 
 ```powershell
-Invoke-RestMethod https://<worker 域名>/v1/health
+Invoke-RestMethod https://api.gooddayai.eu.org/v1/health
 ```
 
 ### 4.4 客户端指向自建服务器
@@ -386,7 +386,7 @@ Invoke-RestMethod https://<worker 域名>/v1/health
 
 ```powershell
 # 编译期
-flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://<worker 域名>
+flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://api.gooddayai.eu.org
 ```
 
 或在应用「设置 → 服务器 → 服务器地址」里填写，保存后重启应用生效。
@@ -401,14 +401,34 @@ flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://<worker �
 | Worker | `goodday-api` |
 | D1 | `goodday-prod` / `c1722cfa-148f-4728-9d5c-c6ef89c779d9` |
 | KV | `798f48fd1fbd4ef2a69b42ee0f826043` |
-| 访问入口 | `https://goodday-api.goodday-zwei1998.workers.dev` |
-| 健康检查 | `https://goodday-api.goodday-zwei1998.workers.dev/v1/health` |
+| 访问入口 | `https://api.gooddayai.eu.org` |
+| 健康检查 | `https://api.gooddayai.eu.org/v1/health` |
 
-该账号没有托管任何 zone（`zones: 0`），所以只能用 workers.dev 子域：
-`[env.production]` 里必须保持 `workers_dev = true`，否则 `wrangler deploy` 会报
-`No deploy targets` —— Worker 上传成功但没有任何路由可访问。将来接入自有域名后，
-改成 `routes = [{ pattern = "api.example.com", custom_domain = true }]` 再关闭
-`workers_dev`。
+**为什么不是 `*.workers.dev`**：账号自带的 `goodday-api.goodday-zwei1998.workers.dev`
+在很多网络下是**连不上**的——DNS 被污染成无关 IP，即使手动指定真实 Cloudflare IP，
+TLS 握手也会因 SNI 含 `workers.dev` 被 RST（`curl: (35) Recv failure`）。Worker 本身
+没坏（走代理访问 `/v1/health` 返回 200），纯粹是入口域名被封。所以生产入口改成
+zone `gooddayai.eu.org` 下的 `api.gooddayai.eu.org`。
+
+`[env.production]` 用 `routes = [{ pattern = "api.gooddayai.eu.org", custom_domain = true }]`
+声明入口。`workers_dev = true` 暂时保留作为兜底链路，等自有域名稳定后再关掉
+（关掉只是少一个公网入口，不影响自定义域名）。
+
+**切换/新账号时的前置条件**（顺序不能反）：
+
+1. 在 `eu.org`（nic.eu.org）把 `gooddayai.eu.org` 的 NS 委派给 Cloudflare 分配的
+   `arnold.ns.cloudflare.com` / `zara.ns.cloudflare.com`；
+2. 等 Cloudflare 上该 zone 从 `pending` 变 `active`（边缘证书才会签发）；
+3. 再 `npm run deploy`，Custom Domain 才会真正挂上。
+
+zone 还是 `pending` 时：`deploy` 能上传脚本，但自定义域名不解析、证书不签发，
+此时只能用 `workers.dev` 兜底（即上面说的「连不上」那条链路）。查状态：
+
+```powershell
+npx wrangler deployments status --env production
+```
+
+或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。
 
 `JWT_SECRET` 用 `wrangler secret put` 写入，值只存在于本机
 `D:\opencode\goodday-secrets\`（仓库外），不在 `wrangler.toml` 里。

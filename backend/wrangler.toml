@@ -34,10 +34,26 @@ enabled = true
 # ---------------------------------------------------------------------------
 [env.production]
 name = "goodday-api"
-# No custom zone on this account, so the only reachable entry point is the
-# account's workers.dev subdomain: https://goodday-api.goodday-zwei1998.workers.dev
+
+# 生产入口：自有域名（zone `gooddayai.eu.org`，Cloudflare 托管）。
+#
+# 为什么不用 workers.dev：国内网络对 `*.workers.dev` 的 SNI 直接 RST，
+# 表现为 `curl: (35) Recv failure` / 浏览器 `ERR_CONNECTION_RESET`，
+# 与 Worker 本身无关（用第三方代理访问 /v1/health 是 200）。
+#
+# 前提（换机/换账号时必须先做）：
+#   1. 在 eu.org（nic.eu.org）把 `gooddayai.eu.org` 的 NS 委派给
+#      arnold.ns.cloudflare.com / zara.ns.cloudflare.com；
+#   2. Cloudflare 上该 zone 状态由 pending 变 active，边缘证书才会签发；
+#   3. 之后 `wrangler deploy` 才会真正把 Custom Domain 挂上去。
+# zone 仍是 pending 时部署会告警，此时 workers.dev 仍可临时兜底。
+routes = [{ pattern = "api.gooddayai.eu.org", custom_domain = true }]
+
+# 自有域名生效后可以关掉 workers.dev（少一个公网入口 = 少一个被封的入口）。
+# 在 zone 变 active 之前先保持 true，否则出问题就没有备用链路。
 workers_dev = true
-vars = { ENVIRONMENT = "production", CORS_ORIGINS = "https://app.goodday.app" }
+
+vars = { ENVIRONMENT = "production", CORS_ORIGINS = "https://app.gooddayai.eu.org,https://gooddayai.eu.org" }
 
 [[env.production.d1_databases]]
 binding = "DB"

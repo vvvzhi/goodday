@@ -115,3 +115,6 @@ npm run deploy
 ```
 
 `CORS_ORIGINS` in `[env.production]` must list the exact client origins.
+The production entry point is `https://api.gooddayai.eu.org` (custom domain on the
+`gooddayai.eu.org` zone), not the `*.workers.dev` subdomain — see BUILD.md section 4.5
+for why `workers.dev` is unreachable on some networks.
