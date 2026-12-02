@@ -1,4 +1,4 @@
-import { MAX_OPS_PER_PUSH, type EntityType, type Env } from '../env';
+import { MAX_OPS_PER_PUSH, RETENTION_PRUNE_INTERVAL_MS, type EntityType, type Env } from '../env';
 import { decideOp } from '../lib/conflict';
 import { ApiError } from '../lib/errors';
 import { checkRrule } from '../lib/rrule';
@@ -29,10 +29,17 @@ import {
   type OverrideRow,
   type TagRow,
 } from './rows';
+import { pruneSyncLogs } from './retention';
 
 type RowUnion = CalendarRow | EventRow | OverrideRow | TagRow;
 
 const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
+const lastPruneAtByUser = new Map<string, number>();
+
+/** Test-only: clears the in-isolate throttle so retention can run again immediately. */
+export function _resetRetentionThrottleForTests(): void {
+  lastPruneAtByUser.clear();
+}
 
 export interface PushOutcome {
   committed: boolean;
@@ -456,5 +463,19 @@ export async function pushChanges(env: Env, userId: string, request: PushRequest
     }
   }
 
+  await maybePrune(db, userId, serverNow);
   return { committed: true, results: buildResults(ops, replayed, decisions), cursor: endRev };
+}
+
+async function maybePrune(db: Env['DB'], userId: string, now: number): Promise<void> {
+  const last = lastPruneAtByUser.get(userId) ?? 0;
+  if (now - last < RETENTION_PRUNE_INTERVAL_MS) return;
+  // Mark first to avoid concurrent push storms retrying the same prune.
+  lastPruneAtByUser.set(userId, now);
+  try {
+    await pruneSyncLogs(db, userId, now);
+  } catch (error) {
+    // Retention is best-effort: failing to prune must not fail a committed push.
+    console.error('retention_prune_failed', userId, error instanceof Error ? error.message : 'unknown');
+  }
 }

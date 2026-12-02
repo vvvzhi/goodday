@@ -25,3 +25,10 @@ export const MAX_PULL_LIMIT = 1000;
 export const DEFAULT_PULL_LIMIT = 200;
 export const MAX_BODY_BYTES = 256 * 1024;
 export const PBKDF2_ITERATIONS = 310_000;
+
+/** change_log retention: rows older than this may be pruned after min_retained_rev advances. */
+export const CHANGE_LOG_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
+/** applied_ops retention: idempotency replay window. */
+export const APPLIED_OPS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Lazy pruning throttle: at most once per this interval per user per isolate. */
+export const RETENTION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
