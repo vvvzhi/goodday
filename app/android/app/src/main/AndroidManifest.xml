@@ -7,6 +7,10 @@
                                的闹钟不跨重启存活）。
          VIBRATE / WAKE_LOCK: 通知震动与精确闹钟唤醒。
     -->
+    <!-- 网络：登录/注册与同步都必须联网。Flutter 模板只在 debug/profile
+         manifest 里声明 INTERNET，release 包不会合并它；漏掉这一行时，手机
+         release 版所有请求都会以连接失败告终（“无法连接服务器”）。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

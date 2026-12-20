@@ -227,6 +227,25 @@ try {
         }
     }
 
+    # -------------------------------------------------- android manifest (net)
+    Section 'android manifest (network)'
+    $androidManifest = 'app/android/app/src/main/AndroidManifest.xml'
+    if (-not (Test-Path $androidManifest)) {
+        Fail "missing $androidManifest"
+    }
+    else {
+        $manifestText = Get-Content $androidManifest -Encoding UTF8 -Raw
+        # Flutter's template only declares INTERNET in the debug/profile manifests.
+        # Release builds do not merge those, so a missing declaration makes every
+        # login/sync fail with a connection error while debug builds keep working.
+        if ($manifestText -notmatch 'android\.permission\.INTERNET') {
+            Fail 'main AndroidManifest.xml is missing android.permission.INTERNET (release APK cannot reach the API)'
+        }
+        else {
+            Ok 'release manifest declares android.permission.INTERNET'
+        }
+    }
+
     # ---------------------------------------------------------- msix publisher
     Section 'windows signing'
     $publisherMatch = [regex]::Match($pubspec, '(?m)^\s*publisher:\s*(.+?)\s*$')
