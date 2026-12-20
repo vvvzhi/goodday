@@ -34,14 +34,14 @@ info:
     `limit` 上限 500；`hasMore` 为 `true` 时立即再拉一次。
   contact:
     name: GoodDay
-    url: https://gooddayai.eu.org
+    url: https://gooddayai.com.cn
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
 servers:
   # wrangler dev 本地端点（http://127.0.0.1:8787）在此省略，避免与生产契约混淆。
   # 生产入口是自有域名，不用 `*.workers.dev`：后者在国内网络被 SNI 阻断。
-  - url: https://api.gooddayai.eu.org
+  - url: https://api.gooddayai.com.cn
     description: production
 security:
   - bearerAuth: []

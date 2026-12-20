@@ -15,7 +15,7 @@ import 'package:goodday_api/src/api/meta_api.dart';
 import 'package:goodday_api/src/api/sync_api.dart';
 
 class GooddayApi {
-  static const String basePath = r'https://api.gooddayai.eu.org';
+  static const String basePath = r'https://api.gooddayai.com.cn';
 
   final Dio dio;
   GooddayApi({

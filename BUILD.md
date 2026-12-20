@@ -377,7 +377,7 @@ npm run deploy         # wrangler deploy --env production
 部署后用生产域名自检：
 
 ```powershell
-Invoke-RestMethod https://api.gooddayai.eu.org/v1/health
+Invoke-RestMethod https://api.gooddayai.com.cn/v1/health
 ```
 
 ### 4.4 客户端指向自建服务器
@@ -386,7 +386,7 @@ Invoke-RestMethod https://api.gooddayai.eu.org/v1/health
 
 ```powershell
 # 编译期
-flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://api.gooddayai.eu.org
+flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://api.gooddayai.com.cn
 ```
 
 或在应用「设置 → 服务器 → 服务器地址」里填写，保存后重启应用生效。
@@ -401,22 +401,22 @@ flutter build apk --release --dart-define=GOODDAY_API_BASE_URL=https://api.goodd
 | Worker | `goodday-api` |
 | D1 | `goodday-prod` / `c1722cfa-148f-4728-9d5c-c6ef89c779d9` |
 | KV | `798f48fd1fbd4ef2a69b42ee0f826043` |
-| 访问入口 | `https://api.gooddayai.eu.org` |
-| 健康检查 | `https://api.gooddayai.eu.org/v1/health` |
+| 访问入口 | `https://api.gooddayai.com.cn` |
+| 健康检查 | `https://api.gooddayai.com.cn/v1/health` |
 
 **为什么不是 `*.workers.dev`**：账号自带的 `goodday-api.goodday-zwei1998.workers.dev`
 在很多网络下是**连不上**的——DNS 被污染成无关 IP，即使手动指定真实 Cloudflare IP，
 TLS 握手也会因 SNI 含 `workers.dev` 被 RST（`curl: (35) Recv failure`）。Worker 本身
 没坏（走代理访问 `/v1/health` 返回 200），纯粹是入口域名被封。所以生产入口改成
-zone `gooddayai.eu.org` 下的 `api.gooddayai.eu.org`。
+zone `gooddayai.com.cn` 下的 `api.gooddayai.com.cn`。
 
-`[env.production]` 用 `routes = [{ pattern = "api.gooddayai.eu.org", custom_domain = true }]`
+`[env.production]` 用 `routes = [{ pattern = "api.gooddayai.com.cn", custom_domain = true }]`
 声明入口。`workers_dev = true` 暂时保留作为兜底链路，等自有域名稳定后再关掉
 （关掉只是少一个公网入口，不影响自定义域名）。
 
 **切换/新账号时的前置条件**（顺序不能反）：
 
-1. 在 `eu.org`（nic.eu.org）把 `gooddayai.eu.org` 的 NS 委派给 Cloudflare 分配的
+1. 在域名注册商（阿里云/万网）把 `gooddayai.com.cn` 的 NS 改成 Cloudflare 分配的
    `arnold.ns.cloudflare.com` / `zara.ns.cloudflare.com`；
 2. 等 Cloudflare 上该 zone 从 `pending` 变 `active`（边缘证书才会签发）；
 3. 再 `npm run deploy`，Custom Domain 才会真正挂上。
@@ -428,17 +428,18 @@ zone 还是 `pending` 时：`deploy` 能上传脚本，但自定义域名不解�
 npx wrangler deployments status --env production
 ```
 
-或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。最新一次实测（2026-11-29）
-该 zone 仍是 `pending`，`api.gooddayai.eu.org` 无 DNS 记录。用 API 查询比面板更可靠：
+或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。最新一次实测（2026-12-20）
+该 zone 仍是 `pending`，公共 DNS 上 `gooddayai.com.cn` 的 NS 仍指向阿里云
+`dns7.hichina.com` / `dns8.hichina.com`（注册商处分派尚未改到 Cloudflare）。用 API 查询比面板更可靠：
 
 ```powershell
 # 读 ~/.config/.wrangler/config/default.toml 里的 oauth_token 后：
 Invoke-RestMethod `
-  "https://api.cloudflare.com/client/v4/zones?name=gooddayai.eu.org" `
+  "https://api.cloudflare.com/client/v4/zones?name=gooddayai.com.cn" `
   -Headers @{ Authorization = "Bearer <token>" } |
   Select-Object -ExpandProperty result |
   Select-Object name, status, name_servers
-# status 必须是 active；nameservers 应与 eu.org 上的 NS 委派一致。
+# status 必须是 active；nameservers 应与注册商处设置的 NS 委派一致。
 ```
 
 注意：本机到 `dns.google` / `cloudflare-dns.com` 的 DoH 以及 `workers.dev`
