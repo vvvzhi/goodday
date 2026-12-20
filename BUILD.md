@@ -429,8 +429,9 @@ npx wrangler deployments status --env production
 ```
 
 或在 Cloudflare 后台看 zone 的 Overview 页是否显示 Active。最新一次实测（2026-12-20）
-该 zone 仍是 `pending`，公共 DNS 上 `gooddayai.com.cn` 的 NS 仍指向阿里云
-`dns7.hichina.com` / `dns8.hichina.com`（注册商处分派尚未改到 Cloudflare）。用 API 查询比面板更可靠：
+该 zone 已于 `2026-12-20T01:57:33Z` 激活为 `active`；DNSPod 上 `api.gooddayai.com.cn`
+解析到 Cloudflare 边缘 IP，`https://api.gooddayai.com.cn/v1/health` 返回 200，
+边缘证书 CN=`gooddayai.com.cn`。用 API 查询比面板更可靠：
 
 ```powershell
 # 读 ~/.config/.wrangler/config/default.toml 里的 oauth_token 后：
