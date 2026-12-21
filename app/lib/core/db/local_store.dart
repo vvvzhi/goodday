@@ -432,6 +432,99 @@ class LocalStore {
 
   Future<void> enqueuePending(PendingChange change) => _enqueue(change);
 
+  /// 推送前消除本地重复默认日历。
+  ///
+  /// 纯本地模式首次登录已有账号时，本机的「我的日历」和服务端拉下来的默认日历
+  /// 都会带 `isDefault = true`。服务端 `ux_calendars_default` 只允许一个默认日历，
+  /// 直接推送会让整批 op 触发唯一约束（409 conflict）。这里优先保留已同步的
+  /// 服务端默认日历，把其余本地默认日历降级，并同步改写尚未推送的 outbox
+  /// payload，让本机日历和事件能正常并入账号。
+  Future<void> normalizeDefaultCalendars() async {
+    await db.transaction(() async {
+      final List<CalendarRow> live = await db.activeCalendars();
+      final List<CalendarRow> defaults = live
+          .where((CalendarRow row) => row.isDefault)
+          .toList(growable: false);
+      if (defaults.length <= 1) return;
+
+      CalendarRow keep = defaults.first;
+      for (final CalendarRow row in defaults) {
+        if (row.syncState == SyncState.synced.wireName) {
+          keep = row;
+          break;
+        }
+      }
+      for (final CalendarRow row in defaults) {
+        if (row.id == keep.id) continue;
+        final int stamp = nowMillis();
+        final List<OutboxRow> pendingUpserts =
+            await (db.select(db.outboxEntries)..where(
+                  (OutboxEntries t) =>
+                      t.entity.equals(EntityType.calendar.wireName) &
+                      t.entityId.equals(row.id) &
+                      t.op.equals(SyncOpKind.upsert.wireName),
+                ))
+                .get();
+
+        if (pendingUpserts.isEmpty) {
+          // 极少见：被降级的是已同步日历（正常服务端不会有两个默认）。
+          // 重新入队一条 upsert，让服务端也收到降级结果。
+          final String opId = nextId();
+          final Calendar value = calendarFromRow(
+            row.copyWith(isDefault: false, updatedAt: stamp),
+          );
+          await (db.update(
+            db.calendars,
+          )..where((Calendars t) => t.id.equals(row.id))).write(
+            CalendarsCompanion(
+              isDefault: const Value<bool>(false),
+              updatedAt: Value<int>(stamp),
+              syncState: Value<String>(SyncState.pending.wireName),
+              clientOpId: Value<String?>(opId),
+            ),
+          );
+          await _enqueue(
+            PendingChange(
+              clientOpId: opId,
+              entity: EntityType.calendar,
+              kind: SyncOpKind.upsert,
+              entityId: value.id,
+              baseRev: row.rev,
+              clientUpdatedAt: stamp,
+              payload: value.toWireJson(),
+            ),
+          );
+          continue;
+        }
+
+        await (db.update(
+          db.calendars,
+        )..where((Calendars t) => t.id.equals(row.id))).write(
+          CalendarsCompanion(
+            isDefault: const Value<bool>(false),
+            updatedAt: Value<int>(stamp),
+          ),
+        );
+        for (final OutboxRow pending in pendingUpserts) {
+          final String? raw = pending.payload;
+          if (raw == null) continue;
+          final Object? decoded = jsonDecode(raw);
+          if (decoded is! Map<Object?, Object?>) continue;
+          final Map<String, Object?> payload = decoded.cast<String, Object?>();
+          payload['isDefault'] = false;
+          payload['updatedAt'] = stamp;
+          await (db.update(
+            db.outboxEntries,
+          )..where((OutboxEntries t) => t.seq.equals(pending.seq))).write(
+            OutboxEntriesCompanion(
+              payload: Value<String?>(jsonEncode(payload)),
+            ),
+          );
+        }
+      }
+    });
+  }
+
   Future<List<PendingChange>> pendingChanges({int limit = 50}) async {
     final List<OutboxRow> rows = await db.pendingOutbox(limit: limit);
     return rows.map(pendingFromRow).toList(growable: false);

@@ -81,6 +81,7 @@ Map<String, Object?> calendarDoc({
   required String id,
   required String name,
   required int updatedAt,
+  bool isDefault = false,
 }) {
   return <String, Object?>{
     'id': id,
@@ -88,7 +89,7 @@ Map<String, Object?> calendarDoc({
     'color': '#112233',
     'sortOrder': 0,
     'isVisible': true,
-    'isDefault': false,
+    'isDefault': isDefault,
     'createdAt': 1,
     'updatedAt': updatedAt,
     'deletedAt': null,
@@ -99,6 +100,7 @@ Calendar calendar({
   required String id,
   String name = 'calendar',
   int updatedAt = 1,
+  bool isDefault = false,
 }) {
   return Calendar(
     id: id,
@@ -106,7 +108,7 @@ Calendar calendar({
     color: '#112233',
     sortOrder: 0,
     isVisible: true,
-    isDefault: false,
+    isDefault: isDefault,
     createdAt: 1,
     updatedAt: updatedAt,
   );
@@ -321,6 +323,93 @@ void main() {
     final row = await store.rowState(EntityType.calendar, 'c3');
     expect(row?.state, SyncState.synced);
     expect(row?.rev, 100);
+  });
+
+  test('登录合并纯本地数据：降级本机默认日历后再推送，避免唯一约束冲突', () async {
+    // 本机纯本地模式：默认日历 + 引用它的事件，都在 outbox 里等待首次推送。
+    await store.saveCalendar(
+      calendar(id: 'local-cal', name: '我的日历', isDefault: true),
+    );
+    await store.saveEvent(
+      Event(
+        id: 'local-evt',
+        calendarId: 'local-cal',
+        title: '本地事件',
+        startUtc: 10000,
+        endUtc: 20000,
+        timezone: 'Asia/Shanghai',
+        isAllDay: false,
+        tagIds: const <String>[],
+        reminders: const <Reminder>[],
+        status: EventStatus.confirmed,
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+    );
+
+    // 登录后先 pull 到账号里已有的服务端默认日历。
+    transport.onPull = (int since) async {
+      return RemotePullPage(
+        nextCursor: 5,
+        hasMore: false,
+        oldestAvailableRev: 1,
+        serverTime: 0,
+        changes: <RemoteChange>[
+          RemoteChange(
+            entity: EntityType.calendar,
+            id: 'server-cal',
+            rev: 5,
+            deleted: false,
+            data: calendarDoc(
+              id: 'server-cal',
+              name: '我的日历',
+              updatedAt: 1000,
+              isDefault: true,
+            ),
+          ),
+        ],
+      );
+    };
+
+    await engine.syncNow();
+
+    expect(transport.pushCalls, hasLength(1));
+    final List<RemoteOp> pushed = transport.pushCalls.single;
+    expect(pushed, hasLength(2));
+    final RemoteOp calendarOp = pushed.firstWhere(
+      (RemoteOp op) => op.entity == EntityType.calendar,
+    );
+    expect(
+      calendarOp.data?['isDefault'],
+      isFalse,
+      reason: '账号已有默认日历，本机默认日历必须降级后再推送',
+    );
+
+    expect(engine.status, isA<SyncStatusSynced>());
+    final List<Calendar> calendars = await store.calendars();
+    expect(calendars, hasLength(2));
+    final Calendar local = calendars.singleWhere(
+      (Calendar item) => item.id == 'local-cal',
+    );
+    final Calendar server = calendars.singleWhere(
+      (Calendar item) => item.id == 'server-cal',
+    );
+    expect(server.isDefault, isTrue);
+    expect(local.isDefault, isFalse);
+    expect(await store.pendingCount(), 0);
+  });
+
+  test('没有服务端默认日历时，本机默认日历保持默认', () async {
+    await store.saveCalendar(
+      calendar(id: 'local-cal', name: '我的日历', isDefault: true),
+    );
+
+    await engine.syncNow();
+
+    final RemoteOp calendarOp = transport.pushCalls.single.single;
+    expect(calendarOp.data?['isDefault'], isTrue);
+    final Calendar stored = (await store.calendars()).single;
+    expect(stored.isDefault, isTrue);
   });
 
   test('晚订阅 statusStream 也会立即收到当前状态', () async {

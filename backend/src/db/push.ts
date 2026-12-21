@@ -246,6 +246,202 @@ function buildResults(ops: SyncOp[], replayed: Map<string, number>, decisions: M
 }
 
 /**
+ * Pre-checks the three user-scoped unique indexes before the write batch runs.
+ * Marking the later conflicting op as `rejected` keeps the rest of the batch
+ * applicable and prevents an HTTP 409 that the client would retry forever.
+ */
+async function rejectUniqueConstraintConflicts(
+  db: D1Database,
+  userId: string,
+  decisions: Map<string, Decision>,
+  currentById: Record<EntityType, Map<string, RowUnion>>,
+): Promise<void> {
+  await rejectDuplicateDefaultCalendars(db, userId, decisions);
+  await rejectDuplicateTagNames(db, userId, decisions, currentById);
+  await rejectDuplicateOverrideOccurrences(db, userId, decisions);
+}
+
+async function rejectDuplicateDefaultCalendars(
+  db: D1Database,
+  userId: string,
+  decisions: Map<string, Decision>,
+): Promise<void> {
+  const calendarOps = [...decisions.values()].filter(
+    (decision) => decision.status === 'applied' && decision.op.entity === 'calendar',
+  );
+  if (calendarOps.length === 0) return;
+
+  const currentDefault = await db
+    .prepare('SELECT id FROM calendars WHERE user_id = ? AND is_default = 1 AND deleted_at IS NULL LIMIT 1')
+    .bind(userId)
+    .first<{ id: string }>();
+  let defaultId: string | null = currentDefault?.id ?? null;
+
+  for (const decision of calendarOps) {
+    if (decision.status !== 'applied') continue;
+    if (decision.op.op === 'delete') {
+      if (defaultId === decision.op.id) defaultId = null;
+      continue;
+    }
+    if (decision.payload === null) continue;
+    const payload = decision.payload as CalendarPayload;
+    if (decision.op.id === defaultId) {
+      if (!payload.isDefault) defaultId = null;
+      continue;
+    }
+    if (!payload.isDefault) continue;
+    if (defaultId === null) {
+      defaultId = decision.op.id;
+      continue;
+    }
+    decision.status = 'rejected';
+    decision.reason = 'default_calendar_exists';
+  }
+}
+
+async function rejectDuplicateTagNames(
+  db: D1Database,
+  userId: string,
+  decisions: Map<string, Decision>,
+  currentById: Record<EntityType, Map<string, RowUnion>>,
+): Promise<void> {
+  const tagOps = [...decisions.values()].filter(
+    (decision) => decision.status === 'applied' && decision.op.entity === 'tag',
+  );
+  if (tagOps.length === 0) return;
+
+  const names = new Set<string>();
+  const ids = new Set<string>();
+  for (const decision of tagOps) {
+    ids.add(decision.op.id);
+    if (decision.op.op === 'upsert' && decision.payload !== null) {
+      names.add((decision.payload as TagPayload).name);
+    }
+  }
+
+  const clauses: string[] = [];
+  const params: string[] = [userId];
+  if (names.size > 0) {
+    clauses.push(`name IN (${inClause(names.size)})`);
+    params.push(...names);
+  }
+  if (ids.size > 0) {
+    clauses.push(`id IN (${inClause(ids.size)})`);
+    params.push(...ids);
+  }
+  const existing = await db
+    .prepare(`SELECT id, name FROM tags WHERE user_id = ? AND deleted_at IS NULL AND (${clauses.join(' OR ')})`)
+    .bind(...params)
+    .all<{ id: string; name: string }>();
+
+  const nameToId = new Map<string, string>();
+  const idToName = new Map<string, string>();
+  for (const row of existing.results) {
+    nameToId.set(row.name, row.id);
+    idToName.set(row.id, row.name);
+  }
+  // Rows in the batch may carry an existing live tag under a name not directly queried
+  // (e.g. a delete followed by an upsert of the same id); seed from current rows too.
+  for (const decision of tagOps) {
+    const row = currentById.tag.get(decision.op.id) as TagRow | undefined;
+    if (row === undefined || row.deleted_at !== null) continue;
+    if (!nameToId.has(row.name)) nameToId.set(row.name, row.id);
+    if (!idToName.has(row.id)) idToName.set(row.id, row.name);
+  }
+
+  for (const decision of tagOps) {
+    if (decision.status !== 'applied') continue;
+    if (decision.op.op === 'delete') {
+      const oldName = idToName.get(decision.op.id);
+      if (oldName !== undefined && nameToId.get(oldName) === decision.op.id) {
+        nameToId.delete(oldName);
+      }
+      idToName.delete(decision.op.id);
+      continue;
+    }
+    if (decision.payload === null) continue;
+    const payload = decision.payload as TagPayload;
+    const holder = nameToId.get(payload.name);
+    if (holder !== undefined && holder !== decision.op.id) {
+      decision.status = 'rejected';
+      decision.reason = 'tag_name_taken';
+      continue;
+    }
+    const oldName = idToName.get(decision.op.id);
+    if (oldName !== undefined && oldName !== payload.name && nameToId.get(oldName) === decision.op.id) {
+      nameToId.delete(oldName);
+    }
+    nameToId.set(payload.name, decision.op.id);
+    idToName.set(decision.op.id, payload.name);
+  }
+}
+
+async function rejectDuplicateOverrideOccurrences(
+  db: D1Database,
+  userId: string,
+  decisions: Map<string, Decision>,
+): Promise<void> {
+  const overrideOps = [...decisions.values()].filter(
+    (decision) => decision.status === 'applied' && decision.op.entity === 'event_override',
+  );
+  if (overrideOps.length === 0) return;
+
+  const eventIds = new Set<string>();
+  const ids = new Set<string>();
+  for (const decision of overrideOps) {
+    ids.add(decision.op.id);
+    if (decision.op.op === 'upsert' && decision.payload !== null) {
+      eventIds.add((decision.payload as OverridePayload).eventId);
+    }
+  }
+
+  const clauses: string[] = [];
+  const params: string[] = [userId];
+  if (eventIds.size > 0) {
+    clauses.push(`event_id IN (${inClause(eventIds.size)})`);
+    params.push(...eventIds);
+  }
+  if (ids.size > 0) {
+    clauses.push(`id IN (${inClause(ids.size)})`);
+    params.push(...ids);
+  }
+  const existing = await db
+    .prepare(
+      `SELECT id, event_id, occurrence_start_utc FROM event_overrides WHERE user_id = ? AND (${clauses.join(' OR ')})`,
+    )
+    .bind(...params)
+    .all<{ id: string; event_id: string; occurrence_start_utc: number }>();
+
+  const keyToId = new Map<string, string>();
+  const idToKey = new Map<string, string>();
+  const keyOf = (eventId: string, occurrenceStartUtc: number): string => `${eventId}:${occurrenceStartUtc}`;
+  for (const row of existing.results) {
+    const key = keyOf(row.event_id, row.occurrence_start_utc);
+    keyToId.set(key, row.id);
+    idToKey.set(row.id, key);
+  }
+
+  for (const decision of overrideOps) {
+    if (decision.status !== 'applied') continue;
+    if (decision.op.op !== 'upsert' || decision.payload === null) continue;
+    const payload = decision.payload as OverridePayload;
+    const newKey = keyOf(payload.eventId, payload.occurrenceStartUtc);
+    const holder = keyToId.get(newKey);
+    if (holder !== undefined && holder !== decision.op.id) {
+      decision.status = 'rejected';
+      decision.reason = 'override_occurrence_conflict';
+      continue;
+    }
+    const oldKey = idToKey.get(decision.op.id);
+    if (oldKey !== undefined && oldKey !== newKey && keyToId.get(oldKey) === decision.op.id) {
+      keyToId.delete(oldKey);
+    }
+    keyToId.set(newKey, decision.op.id);
+    idToKey.set(decision.op.id, newKey);
+  }
+}
+
+/**
  * Applies a batch of client operations.
  *
  * Write set per applied op: entity row + change_log row + applied_ops row, all inside
@@ -314,6 +510,7 @@ export async function pushChanges(env: Env, userId: string, request: PushRequest
   // An event may reference a calendar created in the very same batch, so pre-accept the
   // calendars that this push is about to create/update. Without this, a client bootstrap
   // (calendar + first event in one atomic push) would always fail with calendar_not_found.
+  const liveCalendarsBefore = new Set(liveCalendars);
   for (const op of fresh) {
     if (op.entity !== 'calendar' || op.op !== 'upsert' || !payloads.has(op.clientOpId)) continue;
     const row = currentById.calendar.get(op.id) ?? null;
@@ -377,6 +574,38 @@ export async function pushChanges(env: Env, userId: string, request: PushRequest
     decision.status = 'applied';
     if (op.op === 'delete' && op.entity === 'event' && row !== null && 'rrule' in row && row.rrule !== null) {
       cascadeTargets.push(op.id);
+    }
+  }
+
+  // Unique indexes (`ux_calendars_default`, `ux_tags_name`, `ux_overrides_occurrence`)
+  // are enforced by D1 at batch commit time. Detect them before allocating revs and
+  // turn the offending op into an op-level rejection instead of failing the whole batch
+  // with HTTP 409 (which would make the client retry the same batch forever).
+  await rejectUniqueConstraintConflicts(db, userId, decisions, currentById);
+
+  // A rejected calendar create must not keep its same-batch events "pre-accepted".
+  for (const decision of decisions.values()) {
+    if (
+      decision.status === 'rejected' &&
+      decision.op.entity === 'calendar' &&
+      !liveCalendarsBefore.has(decision.op.id)
+    ) {
+      liveCalendars.delete(decision.op.id);
+    }
+  }
+  for (const decision of decisions.values()) {
+    if (
+      decision.status !== 'applied' ||
+      decision.op.op !== 'upsert' ||
+      decision.op.entity !== 'event' ||
+      decision.payload === null
+    ) {
+      continue;
+    }
+    const payload = decision.payload as EventPayload;
+    if (!liveCalendars.has(payload.calendarId)) {
+      decision.status = 'rejected';
+      decision.reason = 'calendar_not_found';
     }
   }
 

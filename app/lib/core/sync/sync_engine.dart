@@ -207,6 +207,7 @@ class SyncEngine {
   }
 
   Future<void> _pushPending() async {
+    await _store.normalizeDefaultCalendars();
     for (int round = 0; round < maxPushRounds; round++) {
       final List<PendingChange> ops = await _store.pendingChanges(
         limit: batchSize,

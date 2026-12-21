@@ -280,6 +280,126 @@ describe('POST /v1/sync (push)', () => {
     expect(last?.deleted).toBe(false);
   });
 
+  it('rejects only the conflicting default calendar instead of failing the whole batch', async () => {
+    await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-def-cal-0001', 'calendar', 'upsert', 'cal-1', {
+        data: calendarPayload('cal-1', { isDefault: true }),
+      }),
+    ]);
+
+    const result = await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-def-cal-0002', 'calendar', 'upsert', 'cal-2', {
+        data: calendarPayload('cal-2', { isDefault: true }),
+      }),
+      op('op-def-evt-0002', 'event', 'upsert', 'evt-2', {
+        data: eventPayload('evt-2', 'cal-2'),
+      }),
+      op('op-def-cal-0003', 'calendar', 'upsert', 'cal-3', {
+        data: calendarPayload('cal-3', { isDefault: false }),
+      }),
+      op('op-def-evt-0003', 'event', 'upsert', 'evt-3', {
+        data: eventPayload('evt-3', 'cal-3'),
+      }),
+    ]);
+
+    expect(result.status).toBe(200);
+    expect(result.body.committed).toBe(true);
+    expect(result.body.results?.map((entry) => entry.status)).toEqual([
+      'rejected',
+      'rejected',
+      'applied',
+      'applied',
+    ]);
+    expect(result.body.results?.[0]?.reason).toBe('default_calendar_exists');
+    expect(result.body.results?.[1]?.reason).toBe('calendar_not_found');
+
+    const page = await pull(harness, creds.accessToken, 0, MAX_PULL_LIMIT);
+    const ids = (page.body.changes ?? []).map((change) => change.id);
+    expect(ids).toContain('cal-1');
+    expect(ids).toContain('cal-3');
+    expect(ids).toContain('evt-3');
+    expect(ids).not.toContain('cal-2');
+    expect(ids).not.toContain('evt-2');
+  });
+
+  it('rejects only the duplicate live tag name instead of failing the whole batch', async () => {
+    const now = Date.now();
+    await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-tag-dup-0001', 'tag', 'upsert', 'tag-1', {
+        data: { id: 'tag-1', name: 'urgent', color: '#FF0000', createdAt: now, updatedAt: now },
+      }),
+    ]);
+
+    const result = await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-tag-dup-0002', 'tag', 'upsert', 'tag-2', {
+        data: { id: 'tag-2', name: 'urgent', color: '#00FF00', createdAt: now, updatedAt: now },
+      }),
+      op('op-tag-dup-0003', 'tag', 'upsert', 'tag-3', {
+        data: { id: 'tag-3', name: 'work', color: '#0000FF', createdAt: now, updatedAt: now },
+      }),
+    ]);
+
+    expect(result.status).toBe(200);
+    expect(result.body.committed).toBe(true);
+    expect(result.body.results?.map((entry) => entry.status)).toEqual(['rejected', 'applied']);
+    expect(result.body.results?.[0]?.reason).toBe('tag_name_taken');
+
+    const rows = await harness.db.prepare('SELECT id, name FROM tags ORDER BY id').all<{ id: string; name: string }>();
+    expect(rows.results.map((row) => row.id)).toEqual(['tag-1', 'tag-3']);
+  });
+
+  it('rejects only the duplicate override occurrence instead of failing the whole batch', async () => {
+    await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-ovr-cal-0001', 'calendar', 'upsert', 'cal-1', { data: calendarPayload('cal-1') }),
+      op('op-ovr-evt-0001', 'event', 'upsert', 'evt-1', {
+        data: eventPayload('evt-1', 'cal-1', { rrule: 'FREQ=WEEKLY' }),
+      }),
+    ]);
+    const occurrence = Date.now() + 86_400_000;
+    const now = Date.now();
+    await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-ovr-dup-0001', 'event_override', 'upsert', 'ovr-1', {
+        data: {
+          id: 'ovr-1',
+          eventId: 'evt-1',
+          occurrenceStartUtc: occurrence,
+          kind: 'deleted',
+          isAllDay: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      }),
+    ]);
+
+    const result = await push(harness, creds.accessToken, creds.deviceId, [
+      op('op-ovr-dup-0002', 'event_override', 'upsert', 'ovr-2', {
+        data: {
+          id: 'ovr-2',
+          eventId: 'evt-1',
+          occurrenceStartUtc: occurrence,
+          kind: 'deleted',
+          isAllDay: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      }),
+      op('op-ovr-tag-0001', 'tag', 'upsert', 'tag-1', {
+        data: { id: 'tag-1', name: 'after-conflict', color: '#123456', createdAt: now, updatedAt: now },
+      }),
+    ]);
+
+    expect(result.status).toBe(200);
+    expect(result.body.committed).toBe(true);
+    expect(result.body.results?.map((entry) => entry.status)).toEqual(['rejected', 'applied']);
+    expect(result.body.results?.[0]?.reason).toBe('override_occurrence_conflict');
+
+    const rows = await harness.db
+      .prepare('SELECT id FROM event_overrides WHERE event_id = ?')
+      .bind('evt-1')
+      .all<{ id: string }>();
+    expect(rows.results.map((row) => row.id)).toEqual(['ovr-1']);
+  });
+
   it('clamps a client timestamp far in the future', async () => {
     const future = Date.now() + 90 * 24 * 3600 * 1000;
     await push(harness, creds.accessToken, creds.deviceId, [

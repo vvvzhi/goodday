@@ -589,6 +589,7 @@ node -e "const{DatabaseSync}=require('node:sqlite');const fs=require('fs');const
   （`EXPLAIN QUERY PLAN` 确认走 `PRIMARY KEY (user_id, rev)` 的 `SEARCH ... (user_id=? AND rev>?)`）
 - 明细回填用 `WHERE user_id=? AND id IN (...)`，一页最多 4 条 SQL，无逐行查询
 - 约束拦截：第二个默认日历、重复 occurrence 例外、无快照的 `modified`、全天事件缺日期、`end_utc < start_utc`、`rrule` 无 `FREQ=` 前缀、`rrule` 超长、`change_log` 非法 entity、`change_log` 重复 rev、`refresh_token_hash` 非 64 位、活跃标签重名
+- 推送批次内的唯一索引冲突（`ux_calendars_default` / `ux_tags_name` / `ux_overrides_occurrence`）在写库前逐条预检，冲突 op 以 `rejected` 返回（`default_calendar_exists` / `tag_name_taken` / `override_occurrence_conflict`），不会让整批 409 或烧掉 rev；同批引用被拒日历的事件返回 `calendar_not_found`
 - 软删标签后可重建同名标签（partial unique index 生效）
 - `devices` 不靠 DB 唯一索引限制平台（容量 2 + LRU 在 handler 里实现，DB 只存状态）
 

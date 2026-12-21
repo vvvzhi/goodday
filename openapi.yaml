@@ -309,6 +309,10 @@ paths:
         * 单次 ≤ 200 条 ops，请求体 ≤ 256KB。
         * 按数组顺序应用；每条成功的 op 分配一个独立 rev。
         * 单条失败不影响其他 op（逐条结果）。
+        * 唯一索引冲突（第二个默认日历、活跃标签重名、重复 occurrence 例外）在写库前逐条预检，
+          冲突 op 返回 `rejected`（`default_calendar_exists` / `tag_name_taken` /
+          `override_occurrence_conflict`），不会让整批失败；同批引用被拒日历的事件返回
+          `calendar_not_found`。
         * 相同 `clientOpId` 在 30 天内重放返回 `duplicate` 与原始结果，**不再写任何行**。
         * `atomic: true` 时改为全有或全无（用于"此次及以后"拆分）：先预检全部 `baseRev`，
           任一 op 不通过则 `committed: false` 且不写任何行。

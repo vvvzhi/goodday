@@ -263,7 +263,13 @@ export async function push(
   body: {
     cursor?: number;
     committed?: boolean;
-    results?: { clientOpId: string; status: string; rev: number | null; currentRev: number | null; reason: string | null }[];
+    results?: {
+      clientOpId: string;
+      status: string;
+      rev: number | null;
+      currentRev: number | null;
+      reason: string | null;
+    }[];
     code?: string;
   };
 }> {

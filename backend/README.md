@@ -99,8 +99,9 @@ Every failure returns HTTP status + `{ "code": "...", "message": "...", "details
 * `401 token_expired` — refresh, then retry
 * `401 token_invalid` / `401 token_revoked` — full re-login
 * `409 cursor_too_old` — `since < oldestAvailableRev`; clear the local DB and pull from `0`
-* `409 conflict` — only for non-op-level conflicts (op-level conflicts are `200` with per-op status),
-  including a unique-constraint violation from the batch (`details.constraint`)
+* `409 conflict` — only for non-op-level conflicts (op-level conflicts are `200` with per-op status);
+  unique-index collisions during push are pre-checked per op and returned as `rejected`, never as a
+  batch-level 409
 * `413 payload_too_large` — `/v1/sync` body > 256KB
 * `500 internal` — unhandled; never leaks internals
 
