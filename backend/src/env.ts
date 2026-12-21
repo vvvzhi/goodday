@@ -24,7 +24,10 @@ export const MAX_OPS_PER_PUSH = 200;
 export const MAX_PULL_LIMIT = 1000;
 export const DEFAULT_PULL_LIMIT = 200;
 export const MAX_BODY_BYTES = 256 * 1024;
-export const PBKDF2_ITERATIONS = 310_000;
+// Cloudflare Workers WebCrypto rejects PBKDF2 above 100,000 iterations
+// (NotSupportedError), which surfaces as a 500 on register/login. Local workerd
+// and Node do not enforce the cap, so tests cannot catch it. Keep at the limit.
+export const PBKDF2_ITERATIONS = 100_000;
 
 /** change_log retention: rows older than this may be pruned after min_retained_rev advances. */
 export const CHANGE_LOG_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;

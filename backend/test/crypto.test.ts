@@ -11,7 +11,7 @@ import {
   verifyPassword,
 } from '../src/lib/crypto';
 import { signAccessToken, verifyAccessToken } from '../src/lib/jwt';
-import type { Env } from '../src/env';
+import { PBKDF2_ITERATIONS, type Env } from '../src/env';
 import { ApiError } from '../src/lib/errors';
 
 const env = { JWT_SECRET: 'test-secret-'.padEnd(48, 'x') } as unknown as Env;
@@ -45,6 +45,11 @@ describe('sha256Hex', () => {
 });
 
 describe('password hashing', () => {
+  it('stays within the Cloudflare Workers PBKDF2 iteration cap', () => {
+    expect(PBKDF2_ITERATIONS).toBeGreaterThan(0);
+    expect(PBKDF2_ITERATIONS).toBeLessThanOrEqual(100_000);
+  });
+
   it('derives a verifiable PBKDF2-SHA256 hash', async () => {
     const salt = randomBytes(16);
     const hash = await pbkdf2Base64('correct horse battery staple', salt, 1000);

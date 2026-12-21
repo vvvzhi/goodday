@@ -16,7 +16,7 @@ CREATE TABLE users (
   password_hash     TEXT    NOT NULL,
   password_salt     TEXT    NOT NULL,
   kdf               TEXT    NOT NULL DEFAULT 'PBKDF2-SHA256',
-  kdf_iterations    INTEGER NOT NULL DEFAULT 310000,
+  kdf_iterations    INTEGER NOT NULL DEFAULT 100000,
   display_name      TEXT,
   default_timezone  TEXT    NOT NULL DEFAULT 'UTC',
   rev_counter       INTEGER NOT NULL DEFAULT 0,

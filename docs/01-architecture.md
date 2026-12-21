@@ -406,7 +406,7 @@ local.updatedAt <  server.updatedAt  → 服务端胜（丢弃本地 pending op�
 
 ## 6. 鉴权与设备
 
-- **密码**：WebCrypto `PBKDF2-SHA256`，`iterations=310000`，随机 16B salt，存 `base64`。仅在 register/login 走这条路径（每次登录一次，不进热路径）。Node 的 `crypto` 模块在 Worker 里不存在，**严禁 bcrypt/argon2 原生实现**。
+- **密码**：WebCrypto `PBKDF2-SHA256`，`iterations=100000`，随机 16B salt，存 `base64`。仅在 register/login 走这条路径（每次登录一次，不进热路径）。Node 的 `crypto` 模块在 Worker 里不存在，**严禁 bcrypt/argon2 原生实现**。Cloudflare Workers 对 PBKDF2 迭代次数有 100,000 上限（超出会抛 `NotSupportedError`，表现为线上注册/登录 500，而本地 workerd/Node 测试不会报错）。
 - **accessToken**：JWT HS256（`jose`），`exp = 15min`，claims: `sub(userId)`, `did(deviceId)`, `jti`, `typ=access`。过期与无效用**不同错误码**区分（`token_expired` / `token_invalid`），客户端才能决定"刷新"还是"回登录页"。
 - **refreshToken**：**不是 JWT**，而是 32 字节随机串（base64url）。D1 只存 `devices.refresh_token_hash = SHA-256(token)` 的十六进制摘要 + `refresh_expires_at`（30 天），**永不存明文**。
 - **轮换**：每次 refresh 生成新 token、覆盖 `refresh_token_hash`（1 行 UPDATE），旧 token 的哈希写入 KV 黑名单，TTL = 其余寿命。

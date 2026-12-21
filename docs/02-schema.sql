@@ -27,7 +27,7 @@ CREATE TABLE users (
   password_hash     TEXT    NOT NULL,                 -- base64(PBKDF2-SHA256)
   password_salt     TEXT    NOT NULL,                 -- base64, 16 random bytes
   kdf               TEXT    NOT NULL DEFAULT 'PBKDF2-SHA256',
-  kdf_iterations    INTEGER NOT NULL DEFAULT 310000,
+  kdf_iterations    INTEGER NOT NULL DEFAULT 100000,
   display_name      TEXT,
   default_timezone  TEXT    NOT NULL DEFAULT 'UTC',   -- IANA, used for new events only
   rev_counter       INTEGER NOT NULL DEFAULT 0,       -- per-user monotonic rev allocator
