@@ -26,7 +26,8 @@ class SyncStatusBar extends ConsumerWidget {
     }
 
     final AsyncValue<SyncStatus> async = ref.watch(syncStatusProvider);
-    final SyncStatus status = async.value ?? const SyncStatusOffline();
+    // 首个事件到来之前不能误报“离线”：那只是状态流还在加载。
+    final SyncStatus status = async.value ?? const SyncStatusSyncing();
     switch (status) {
       case SyncStatusOffline():
         return _Bar(

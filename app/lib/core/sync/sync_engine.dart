@@ -72,7 +72,26 @@ class SyncEngine {
   /// 最近一次被服务端 `rejected` 的原因（如 `calendar_not_found`）。
   String? lastRejectReason;
 
-  Stream<SyncStatus> get statusStream => _statusController.stream;
+  /// 状态流：先回放当前状态，再推送后续变化。
+  ///
+  /// 不能直接暴露裸 `broadcast`：冷启动时 `main()` 在首帧之前就启动了同步
+  /// 引擎，登录成功后状态条也可能在首次 pull 完成后才订阅。没有回放时，
+  /// 订阅者会永远收不到 `syncing/synced`，UI 只能一直显示初始的“离线”。
+  Stream<SyncStatus> get statusStream {
+    return Stream<SyncStatus>.multi((
+      MultiStreamController<SyncStatus> controller,
+    ) {
+      controller.add(_status);
+      final StreamSubscription<SyncStatus> subscription = _statusController
+          .stream
+          .listen(
+            controller.add,
+            onError: controller.addError,
+            onDone: controller.close,
+          );
+      controller.onCancel = subscription.cancel;
+    });
+  }
 
   SyncStatus get status => _status;
 

@@ -323,6 +323,32 @@ void main() {
     expect(row?.rev, 100);
   });
 
+  test('晚订阅 statusStream 也会立即收到当前状态', () async {
+    await engine.syncNow();
+    expect(engine.status, isA<SyncStatusSynced>());
+
+    // 模拟冷启动/登录后 UI 才挂载并订阅：不能丢失已完成的 synced 状态。
+    final SyncStatus replayed = await engine.statusStream.first;
+    expect(replayed, isA<SyncStatusSynced>());
+    expect((replayed as SyncStatusSynced).at, 2000);
+  });
+
+  test('statusStream 回放之后继续收到后续状态变化', () async {
+    await engine.syncNow();
+    final List<SyncStatus> seen = <SyncStatus>[];
+    final StreamSubscription<SyncStatus> subscription = engine.statusStream
+        .listen(seen.add);
+    await pumpEventQueue();
+    expect(seen.single, isA<SyncStatusSynced>());
+
+    connectivity.online = false;
+    await engine.syncNow();
+    await pumpEventQueue();
+    expect(seen, hasLength(2));
+    expect(seen.last, isA<SyncStatusOffline>());
+    await subscription.cancel();
+  });
+
   test('离线：状态 offline，且不发任何请求', () async {
     connectivity.online = false;
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,12 +15,13 @@ void main() {
     WidgetTester tester, {
     required SyncStatus status,
     bool enabled = true,
+    Stream<SyncStatus>? statusStream,
   }) async {
     final ProviderContainer container = ProviderContainer(
       overrides: [
         syncEnabledProvider.overrideWithValue(enabled),
         syncStatusProvider.overrideWith(
-          (Ref ref) => Stream<SyncStatus>.value(status),
+          (Ref ref) => statusStream ?? Stream<SyncStatus>.value(status),
         ),
       ],
     );
@@ -32,6 +35,19 @@ void main() {
     );
     await tester.pump();
   }
+
+  testWidgets('状态流尚未给出首个事件时显示同步中，而不是离线', (WidgetTester tester) async {
+    final StreamController<SyncStatus> pending = StreamController<SyncStatus>();
+    addTearDown(pending.close);
+    await pumpBar(
+      tester,
+      status: const SyncStatusOffline(),
+      statusStream: pending.stream,
+    );
+
+    expect(find.text('同步中…'), findsOneWidget);
+    expect(find.textContaining('离线'), findsNothing);
+  });
 
   testWidgets('未登录时显示本地模式', (WidgetTester tester) async {
     await pumpBar(tester, status: const SyncStatusOffline(), enabled: false);
